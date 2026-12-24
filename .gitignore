@@ -1,0 +1,7 @@
+build/
+tools/qemu/
+tools/busybox/
+tools/dl/
+extra/
+__pycache__/
+*.pyc

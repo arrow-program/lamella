@@ -1,0 +1,147 @@
+// Lamella カーネル共通定義。注意: MinGW の long は 32bit なので必ず u64/i64 を使う。
+#pragma once
+typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64;
+typedef signed char i8; typedef short i16; typedef int i32; typedef long long i64;
+#define NULL ((void*)0)
+#define PGSZ 4096ULL
+#define PHYS 0xffff800000000000ULL
+#define KBASE 0xffffffff80000000ULL
+#define P2V(p) ((void*)((u64)(p) + PHYS))
+#define V2P(v) ((u64)(v) - PHYS)
+#define UTOP 0x800000000000ULL
+#define PGUP(x) (((u64)(x) + 4095) & ~4095ULL)
+#define PGDN(x) ((u64)(x) & ~4095ULL)
+#define MIN(a,b) ((a)<(b)?(a):(b))
+#define MAX(a,b) ((a)>(b)?(a):(b))
+#define HZ 100
+
+enum { EPERM=1, ENOENT=2, ESRCH=3, EINTR=4, EIO=5, ENXIO=6, E2BIG=7, ENOEXEC=8, EBADF=9, ECHILD=10, EAGAIN=11,
+  ENOMEM=12, EACCES=13, EFAULT=14, EBUSY=16, EEXIST=17, EXDEV=18, ENODEV=19, ENOTDIR=20, EISDIR=21, EINVAL=22, EMFILE=24,
+  ENOTTY=25, EFBIG=27, ENOSPC=28, ESPIPE=29, EROFS=30, EPIPE=32, ERANGE=34, ENAMETOOLONG=36, ENOSYS=38, ENOTEMPTY=39,
+  ELOOP=40, EAFNOSUPPORT=97, ETIMEDOUT=110, ERESTART=512 };
+
+enum { SIGHUP=1, SIGINT=2, SIGQUIT=3, SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGSEGV=11, SIGPIPE=13,
+  SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGCONT=18, SIGSTOP=19, SIGTSTP=20, SIGTTIN=21, SIGTTOU=22, SIGURG=23, SIGWINCH=28 };
+#define SIGBIT(s) (1ULL << ((s)-1))
+
+struct regs { u64 r15,r14,r13,r12,rbp,rbx,r11,r10,r9,r8,rax,rcx,rdx,rsi,rdi,vec,err,rip,cs,rflags,rsp,ss; };
+
+// ---- 入出力命令 ----
+static inline void outb(u16 p, u8 v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
+static inline void outw(u16 p, u16 v){ __asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
+static inline u8 inb(u16 p){ u8 v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
+static inline u16 inw(u16 p){ u16 v; __asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p)); return v; }
+static inline void wrmsr(u32 m, u64 v){ __asm__ volatile("wrmsr"::"c"(m),"a"((u32)v),"d"((u32)(v>>32))); }
+static inline u64 rdtsc(void){ u32 a,d; __asm__ volatile("rdtsc":"=a"(a),"=d"(d)); return ((u64)d<<32)|a; }
+static inline void setcr3(u64 v){ __asm__ volatile("mov %0,%%cr3"::"r"(v):"memory"); }
+#define MSR_FS 0xc0000100
+#define MSR_GS 0xc0000101
+#define MSR_KGS 0xc0000102
+
+// ---- lib.c ----
+void *memset(void*,int,u64); void *memcpy(void*,const void*,u64); void *memmove(void*,const void*,u64);
+int memcmp(const void*,const void*,u64); u64 strlen(const char*); int strcmp(const char*,const char*);
+int strncmp(const char*,const char*,u64); char *strcpy(char*,const char*);
+int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
+
+// ---- mm.c ----
+struct page { u32 ref; u8 order, free, slab, pad; };
+extern struct page *pages; extern u64 npages, free_pages_count, total_pages_count;
+void mm_init(void);
+u64 alloc_pages(int order); u64 alloc_range(u64 n); void free_range(u64 p, u64 n);            // 物理アドレス (0 = メモリ不足)。中身はゼロ
+void free_pages(u64 phys);
+#define alloc_page() alloc_pages(0)
+static inline struct page *pg(u64 phys){ return &pages[phys>>12]; }
+void put_page(u64 phys);
+void *kmalloc(u64); void kfree(void*);
+
+struct inode;
+struct vma { u64 start,end; int prot,flags; struct inode *ino; u64 off, fend; struct vma *next; };
+struct mm { u64 cr3; int refs; struct vma *vmas; u64 brk0, brk; };
+enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000 };
+struct mm *mm_new(void); struct mm *mm_fork(struct mm*); void mm_put(struct mm*); void mm_switch(struct mm*);
+i64 mm_map(struct mm*, u64 addr, u64 len, int prot, int flags, struct inode*, u64 off, u64 fend);
+int mm_unmap(struct mm*, u64 s, u64 e); int mm_protect(struct mm*, u64 s, u64 e, int prot);
+struct vma *mm_find(struct mm*, u64 a); int mm_fault(struct mm*, u64 va, int write, int exec);
+u64 mm_phys(struct mm*, u64 va); u64 mm_rss(struct mm*);
+int copy_from_user(void*, u64, u64); int copy_to_user(u64, const void*, u64); i64 str_from_user(char*, u64, u64 max);
+int zero_user(u64, u64);
+
+// ---- fs.c ----
+enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1 };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE };
+struct dentry { struct dentry *next; struct inode *ino; u64 seq; char name[]; };
+struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
+  u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe; };
+struct pipe { u8 *buf; u32 r, w, readers, writers; };
+#define PIPESZ 65536
+struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; };
+#define NFD 256
+struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
+extern struct inode *root;
+void fs_init(void); void fs_load_tar(u8*, u64);
+struct inode *inode_new(int type, u32 mode); void iput(struct inode*); struct inode *iget(struct inode*);
+int namei(struct inode *base, const char *path, int follow, struct inode **out);
+int nameip(struct inode *base, const char *path, struct inode **parent, char *last);
+struct inode *dir_find(struct inode*, const char*); int dir_add(struct inode*, const char*, struct inode*); int dir_del(struct inode*, const char*);
+u64 inode_page(struct inode*, u64 idx, int alloc); i64 inode_read(struct inode*, void*, u64 off, u64 n);
+i64 inode_write(struct inode*, const void*, u64 off, u64 n); void inode_trunc(struct inode*, u64);
+int inode_path(struct inode*, char*, int max);
+i64 file_read(struct file*, u64 ubuf, u64 n, i64 off); i64 file_write(struct file*, u64 ubuf, u64 n, i64 off);
+int file_poll(struct file*); void file_put(struct file*); struct file *file_new(void);
+i64 sys_open(struct inode*, const char*, int flags, u32 mode); i64 sys_getdents(struct file*, u64, u64); i64 sys_pipe(u64, int);
+int home_save(void); void home_load(void);
+
+// ---- proc.c ----
+enum { RUN, SLEEP, STOPPED, ZOMBIE };
+struct sigact { u64 handler, flags, restorer, mask; };
+struct sighand { int refs; struct sigact a[65]; };
+struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, code, dead; struct task *parent, *leader;
+  u64 kstack, rsp; struct mm *mm; struct files *files; struct sighand *sig; void *chan; u64 wake; int timedout;
+  u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
+  u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
+  u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen; u8 fpu[512+16]; };
+extern struct task *current, *tasks; extern u64 ticks;
+#define FPU(t) ((void*)(((u64)(t)->fpu + 15) & ~15ULL))
+void sched_init(void); void schedule(void); int sleep_on(void *chan, u64 deadline); void wakeup(void*); int wakeup_n(void*, int);
+void poll_wake(void); extern int poll_chan;
+i64 do_clone(struct regs*, u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls); void do_exit(int code) __attribute__((noreturn));
+void do_exit_group(int code) __attribute__((noreturn)); i64 do_wait(int pid, u64 ustat, int opt, u64 ru);
+i64 do_execve(struct regs*, const char *path, u64 uargv, u64 uenvp); void start_init(void);
+void send_sig(struct task*, int); int kill_group(int pgid, int sig); void force_sig(int); int sig_pending(void); void sig_deliver(struct regs*, int in_syscall);
+i64 sig_return(struct regs*); struct task *find_task(int); i64 do_kill(int,int); i64 do_futex(u64,int,u32,u64,u32); void set_fault_addr(u64);
+u64 now_ns(void); u64 wall_ns(void); void time_init(void);
+
+// ---- gfx.c ----
+void gfx_init(void); void con_flush(int cur, int force); int con_pending(void);
+int gfx_mode(int w, int h); int gfx_want(int *w, int *h); int gfx_info(char*, int);
+void gfx_size(int *w, int *h); i64 gfx_ioctl(u64, u64); void gfx_redraw(void); int vbox_mouse_on(int on); int vbox_mouse(u32 *x, u32 *y, int force);
+
+// ---- dev.c ----
+void con_tick(void); int con_mode(int, int); void con_redraw(void);
+struct termios { u32 i,o,c,l; u8 line,cc[19]; };
+// 端末 1 つ分。id 0 = 画面とシリアル、1 以上 = 仮想端末 (out に溜めた出力を /dev/ptmx 側が読む)
+struct tty { int id, refs, slaves, opened, dead, fgpg; u16 winr, winc; struct termios tio; u16 rb[4096]; u32 rr, rw; int lines, ln; u8 lb[1024]; u8 *out; u32 or, ow; };
+#define OUTSZ 16384
+struct tty *tty_of(struct file*); void tty_put(struct tty*); int ptmx_open(struct file*); int pts_open(struct file*, int noctty); void pts_close(struct tty*); void ptmx_close(struct tty*);
+i64 ptmx_read(struct tty*, u64, u64, int); i64 ptmx_write(struct tty*, u64, u64); int ptmx_poll(struct tty*);
+
+// ---- input.c ----
+enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE };
+extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); void mouse_byte(u8);
+void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
+int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
+int disk_rw(u32 lba, void*, u32 n, int write); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
+struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs; };
+enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8 };   // 試し起動 / Shift で 1 回だけ / 新しい版が動かず戻った
+struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip; u8 pad[108]; };   // skip: 入れなかった組 (user/upd.h)
+// 更新ファイルとスロットの先頭
+#define BOOTHDR ((struct uhdr*)P2V(0x5200))
+#define BOOT ((struct bootinfo*)P2V(0x5000))
+static inline u64 boot_mem(void){ return BOOT->initrd_size+(BOOT->flags&BF_LIVE?((struct uhdr*)P2V(0x5200))->ksecs*512ULL:0); }   // stage2 が置いた物の大きさ
+void trap_init(void); void set_kstack(u64);
+
+// ---- update.c / usb.c ----
+int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);
+extern u32 usb_pci, usb_seq, usb_secs; int usb_init(void); int usb_open(void); int usb_read(u32 lba, void*, u32 n); void usb_tick(void);
+u32 pci_r(u32 d, int o); void pci_w(u32 d, int o, u32 v); u64 pci_bar(u32 d, int n); void *pci_map(u64 a, u64 n);

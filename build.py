@@ -1,0 +1,128 @@
+"""Lamella のビルド。必要なもの: Python 3 と MinGW-w64 gcc (C:/msys64/mingw64)。
+  python build.py          -> build/lamella.img   (/home の中身は引き継ぐ。--clean で初期化)
+  python build.py --iso    -> build/lamella-<版>.iso も作る (CD / USB メモリから起動してインストールする)
+  python build.py --test   -> build/test.img     (extra/ の試験用アプリも入れる)
+"""
+import hashlib, io, os, struct, subprocess, sys, tarfile, pathlib, shutil, time
+R = pathlib.Path(__file__).resolve().parent; B = R / "build"; B.mkdir(exist_ok=True)
+BIN = pathlib.Path(os.environ.get("MINGW", "C:/msys64/mingw64/bin"))
+os.environ["PATH"] = f"{BIN}{os.pathsep}{os.environ['PATH']}"
+KF = "-std=gnu11 -O2 -g0 -ffreestanding -fno-builtin -mno-red-zone -mgeneral-regs-only -fno-stack-protector -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Wno-format".split()
+UF = "-std=gnu11 -O2 -g0 -ffreestanding -fno-builtin -mno-red-zone -fno-stack-protector -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-strict-aliasing -Wall -Wno-misleading-indentation -Wno-format".split()
+DATA_SECS = 32 * 2048          # /home 保存領域 32MB (2 面)
+SLOT_SECS = 16 * 2048          # OS 本体の置き場所 16MB x 2。どちらか片方で動き、更新はもう片方へ書く
+VERSION = os.environ.get("LAMELLA_VERSION") or (R / "VERSION").read_text().split()[0]; NUM = int(os.environ.get("LAMELLA_BUILD") or time.time())   # NUM: 新しいほど大きい番号
+def package(kernel, initrd, note=""):
+    """更新ファイル兼スロットの中身: 512 バイトの説明 + カーネル + ファイル一式 (kernel/update.c の struct uhdr と同じ並び)"""
+    pad = lambda b: b + b"\0" * (-len(b) % 512); k, i = pad(kernel), pad(initrd); body = k + i; total = sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff
+    h = bytearray(struct.pack("<8s6I32x16s256s", b"LAMUPD1", NUM, 1, len(k) // 512, len(i) // 512, len(initrd), total, VERSION.encode(), note.encode()[:255]).ljust(512, b"\0"))
+    h[32:64] = hashlib.sha256(h + body).digest(); return bytes(h) + body
+
+def run(*a): 
+    r = subprocess.run([str(x) for x in a], cwd=R)
+    if r.returncode: sys.exit(f"失敗: {' '.join(str(x) for x in a)}")
+
+def flat(name, objs, script, base, entry):
+    run("ld", "-T", script, "--image-base", hex(base), "-e", entry, *objs, "-o", B / f"{name}.pe")
+    run("objcopy", "-O", "binary", "-R", ".reloc", B / f"{name}.pe", B / f"{name}.bin")
+    return (B / f"{name}.bin").read_bytes()
+
+def pe2elf(pe, out):
+    """MinGW が出した PE を、Linux 形式の静的 ELF に詰め替える"""
+    d = pe.read_bytes(); o = struct.unpack_from("<I", d, 0x3c)[0]
+    ns, = struct.unpack_from("<H", d, o + 6); oh, = struct.unpack_from("<H", d, o + 20)
+    entry, = struct.unpack_from("<I", d, o + 24 + 16); base, = struct.unpack_from("<Q", d, o + 24 + 24)
+    segs = []
+    for i in range(ns):
+        s = o + 24 + oh + i * 40; nm = d[s:s+8].rstrip(b"\0")
+        vs, va, rs, rp = struct.unpack_from("<IIII", d, s + 8); ch, = struct.unpack_from("<I", d, s + 36)
+        if nm == b".reloc" or not vs: continue
+        fl = (4 if ch & 0x40000000 else 0) | (2 if ch & 0x80000000 else 0) | (1 if ch & 0x20000000 else 0)
+        segs.append((base + va, vs, b"" if ch & 0x80 else d[rp:rp+min(rs, vs)], fl))
+    e = bytearray(64 + 56 * len(segs)); body = bytearray()
+    e[:64] = struct.pack("<16sHHIQQQIHHHHHH", b"\x7fELF\x02\x01\x01", 2, 62, 1, base + entry, 64, 0, 0, 64, 56, len(segs), 0, 0, 0)
+    for i, (va, vs, data, fl) in enumerate(segs):
+        off = len(e) + len(body); pad = (va - off) % 4096; body += b"\0" * pad; off += pad; body += data
+        struct.pack_into("<IIQQQQQQ", e, 64 + 56 * i, 1, fl, off, va, va, len(data), vs, 4096)
+    out.write_bytes(e + body)
+
+def user(name, srcs, base=0x400000):
+    objs = []
+    for s in srcs:
+        o = B / (f"u_{name}_" + pathlib.Path(s).stem + ".o"); run("gcc", *UF, "-Iuser", *(["-DVT_USER"] if s.endswith("vt.c") else []), "-c", s, "-o", o); objs.append(o)
+    run("ld", "-nostdlib", "--disable-dynamicbase", "--disable-high-entropy-va", "--image-base", hex(base), "-e", "_ustart", *objs, "-o", B / f"{name}.pe")
+    pe2elf(B / f"{name}.pe", B / name); return B / name
+
+def main():
+    objs = []
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "update.c", "usb.c", "proc.c", "syscall.c"]:
+        o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
+    kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart")
+    files = {}   # initrd の中身: パス -> (モード, バイト列) / リンク先文字列
+    for f in sorted((R / "rootfs").rglob("*")):
+        if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
+    files["etc/os-release"] = (0o644, f'NAME="Lamella"\nID=lamella\nVERSION="{VERSION}"\nBUILD_ID={NUM}\n'.encode())
+    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/inst.c", "user/kbox.c"]).read_bytes())
+    files["bin/sh"] = (0o755, user("sh", ["user/ulib.c", "user/sh.c"]).read_bytes())
+    files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/init.c"]).read_bytes())
+    if "--no-desktop" not in sys.argv:   # 選べる部品: デスクトップ一式
+        files["bin/desktop"] = (0o755, user("desktop", ["user/ulib.c", "user/gui.c", "user/font.c", "user/desktop.c"]).read_bytes())
+        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/apps.c"]).read_bytes())
+        for f in sorted((R / "assets/fonts").glob("*")) if "--no-fonts" not in sys.argv else []: files["lamella/fonts/" + f.name] = (0o644, f.read_bytes())
+        pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo"]   # 並びは gui.h の I_* と同じ
+        for x in sorted(set(pics) - set(names)): print(f"注意: assets/icons/{x}.png は使われません (使える名前: {', '.join(names)})")
+        if set(pics) & set(names):
+            from PIL import Image; o = b""
+            for n in names:
+                for z in (16, 24, 32):
+                    im = Image.open(pics[n]).convert("RGBA") if n in pics else Image.new("RGBA", (z, z))
+                    if im.width != im.height: w = max(im.size); sq = Image.new("RGBA", (w, w)); sq.paste(im, ((w - im.width) // 2, (w - im.height) // 2)); im = sq
+                    r, g, b, al = im.resize((z, z), Image.LANCZOS).split(); o += Image.merge("RGBA", (b, g, r, al)).tobytes()
+            files["lamella/icons.bin"] = (0o644, o)
+        for a in ("files", "settings", "updater"): files["bin/" + a] = "term"
+    for a in (R / "user/applets.txt").read_text().split(): files["bin/" + a] = "kbox"
+    if (R / "win/winrun.c").exists(): files["bin/winrun"] = (0o755, user("winrun", ["user/ulib.c", "win/winrun.c"], 0x10000000).read_bytes())
+    for c in sorted((R / "win/samples").glob("*.c*")):
+        exe = B / (c.stem + ".exe")
+        if not exe.exists() or exe.stat().st_mtime < c.stat().st_mtime: run("g++" if c.suffix == ".cpp" else "gcc", "-static", "-O2", "-s", c, "-o", exe)
+        files[f"windows/{c.stem}.exe"] = (0o755, (B / (c.stem + ".exe")).read_bytes())
+    bb = R / "tools/busybox/bin/busybox.static"
+    if bb.exists(): files["linux/busybox"] = (0o755, bb.read_bytes())
+    for f in sorted((R / "extra").glob("*")) if "--test" in sys.argv else []: files[f"extra/{f.name}"] = (0o755, f.read_bytes())
+    def tarball(files):
+        t = io.BytesIO()
+        with tarfile.open(fileobj=t, mode="w", format=tarfile.USTAR_FORMAT) as tf:
+            for n, v in files.items():
+                i = tarfile.TarInfo(n)
+                if isinstance(v, str): i.type = tarfile.SYMTYPE; i.linkname = v; tf.addfile(i)
+                else: i.mode, i.size = v[0], len(v[1]); tf.addfile(i, io.BytesIO(v[1]))
+        return t.getvalue()
+    initrd = tarball(files)
+    for n in ("stage1", "stage2", "cdboot"): run("gcc", "-c", f"boot/{n}.S", "-o", B / f"{n}.o")
+    (B / "flat.ld").write_text("SECTIONS { . = ORG; .text : { *(.text*) } /DISCARD/ : { *(*) } }")
+    s1 = None
+    def boot(n, org):
+        (B / f"{n}.ld").write_text("SECTIONS { . = %#x; .text : { *(.text*) } /DISCARD/ : { *(*) } }" % org)
+        return bytearray(flat(n, [B / f"{n}.o"], B / f"{n}.ld", 0, "start"))
+    s1, s2, cd = boot("stage1", 0x7c00), boot("stage2", 0x8000), boot("cdboot", 0x7c00)
+    assert len(s1) == len(cd) == 512 and s1[510:] == b"\x55\xaa" and len(s2) <= 55 * 512, (len(s1), len(s2))
+    sec = lambda b: (len(b) + 511) // 512
+    pkg = package(kernel, initrd, (R / "NEWS").read_text(encoding="utf8").strip()); assert sec(pkg) <= SLOT_SECS, "OS 本体が 16MB を超えた"
+    a = 2048; b = a + SLOT_SECS; dl = b + SLOT_SECS      # スロット 0、スロット 1、/home
+    struct.pack_into("<7I", s2, 4, a, b, SLOT_SECS, 0, 0, dl, DATA_SECS)
+    c = struct.pack("<4s4I", b"LAMB", 1, 0, 0xffffffff, 0); c += struct.pack("<I", ~sum(struct.unpack("<5I", c)) & 0xffffffff)   # 起動の記録
+    s1[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\2\0", 0x83, b"\xfe\xff\xff", 1, dl + DATA_SECS - 1)
+    if "--iso" in sys.argv:
+        sys.path.insert(0, str(R / "tools")); import mkiso; m = bytearray(s1); m[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\2\0", 0x83, b"\xfe\xff\xff", 1, dl + DATA_SECS - 1)
+        head = bytes(m) + bytes(s2).ljust(55 * 512, b"\0") + c.ljust(1024, b"\0")   # インストーラーがディスクの先頭に書く 57 セクタ
+        live = package(kernel, tarball({**files, "lamella/boot.bin": (0o644, head)}), (R / "NEWS").read_text(encoding="utf8").strip()); o = B / f"lamella-{VERSION}.iso"
+        o.write_bytes(mkiso.make(s1, s2, cd, live, (R / "tools/iso-readme.txt").read_bytes(), DATA_SECS)); print(f"OK {o}  {o.stat().st_size // 1024}KB")
+    img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); old = None
+    if img.exists() and "--clean" not in sys.argv:      # 作り直しても /home は引き継ぐ
+        with open(img, "rb") as f:
+            f.seek(512 + 4 + 20); o = struct.unpack("<II", f.read(8)); f.seek(o[0] * 512); old = f.read(o[1] * 512) if o[1] == DATA_SECS else None
+    with open(img, "wb") as f:
+        f.write(s1); f.write(s2); f.seek(56 * 512); f.write(c); f.seek(a * 512); f.write(pkg); f.seek(dl * 512); f.write(old or b"\0" * (DATA_SECS * 512))
+    img.with_suffix(".upd").write_bytes(pkg)   # USB メモリに入れる更新ファイル
+    print(f"OK {img}  版 {VERSION} ({NUM})  kernel {len(kernel)//1024}KB  initrd {len(initrd)//1024}KB")
+main()

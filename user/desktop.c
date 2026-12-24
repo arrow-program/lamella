@@ -1,0 +1,156 @@
+// 画面サーバー兼ウィンドウ管理。変わった四角形だけを、上の窓から順に「見えている部分」だけ描いて画面へ写す
+#include "gui.h"
+#define MAXWIN 32
+#define TH 32      // 窓の上の帯
+#define BAR 40     // 画面の下の帯
+#define EDGE 5     // 端をつかめる幅
+struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon; u32*px; u64 sz; char title[36]; struct rect old; };   // x,y,w,h は枠を含む。中身は (x+1, y+TH) から (w-2)x(h-TH-1)
+static struct win*W[MAXWIN]; static int nw,sw,sh,inf,disp,srv,mx,my,menu,hot=-1,quit; static struct rect dm[32]; static int nd; static u32*scr; static int scrn; static i16*hill[4]; static u64 st_px,st_blit; static int clockm=-1;
+
+struct item { const char*s; int icon; }; enum { IH=34, MW=248, ST=48, CK=112, BW=32, GAP=8 };   // ST: スタートボタンの幅 CK: 時計の幅 BW: 窓のボタンの幅 GAP: メニューと端のすき間
+static const struct item mstart[]={{"Terminal",I_TERM},{"Files",I_FILES},{"Settings",I_SET},{0},{"Back to console",I_CONSOLE},{"Restart",I_RESTART},{"Power off",I_POWER}},mdesk[]={{"Open Terminal",I_TERM},{"Open Files",I_FILES},{0},{"Display settings",I_SET}};
+static const struct item*items; static int NI,px_,py_; static const struct item dicon[3]={{"Files",I_FILES},{"Terminal",I_TERM},{"Settings",I_SET}}; static int isel=-1; static struct win*hw; static int hb;   // hw/hb: マウスが乗っている窓のボタン
+static struct rect menur(void){ return (struct rect){px_,py_,MW,NI*IH+8}; }
+static struct rect icr(int i){ return (struct rect){12,14+i*88,76,78}; }
+static struct rect wr(struct win*w){ return (struct rect){w->x,w->y,w->w,w->h}; }
+
+// ---- 変わった場所の一覧 ----
+static void damage(struct rect r){
+  if(!r_and(r,(struct rect){0,0,sw,sh},&r)) return;
+  for(int i=0;i<nd;i++){ struct rect a=dm[i]; int x=MIN(a.x,r.x),y=MIN(a.y,r.y),w=MAX(a.x+a.w,r.x+r.w)-x,h=MAX(a.y+a.h,r.y+r.h)-y; if((i64)w*h<=(i64)a.w*a.h+(i64)r.w*r.h){ dm[i]=dm[--nd]; damage((struct rect){x,y,w,h}); return; } }   // まとめても無駄が出ないときだけまとめる
+  if(nd==32){ int x=0,y=0,x2=0,y2=0; x=sw; y=sh; for(int i=0;i<nd;i++) x=MIN(x,dm[i].x),y=MIN(y,dm[i].y),x2=MAX(x2,dm[i].x+dm[i].w),y2=MAX(y2,dm[i].y+dm[i].h); nd=0; damage((struct rect){x,y,x2-x,y2-y}); }
+  dm[nd++]=r; }
+// a から b を引いた残りを変わった場所にする
+static void damage_minus(struct rect a,struct rect b){ struct rect i; if(!r_and(a,b,&i)){ damage(a); return; } damage((struct rect){a.x,a.y,a.w,i.y-a.y}); damage((struct rect){a.x,i.y+i.h,a.w,a.y+a.h-i.y-i.h}); damage((struct rect){a.x,i.y,i.x-a.x,i.h}); damage((struct rect){i.x+i.w,i.y,a.x+a.w-i.x-i.w,i.h}); }
+
+// ---- 描画 ----
+static const u16 cur[19]={0x8000,0xc000,0xa000,0x9000,0x8800,0x8400,0x8200,0x8100,0x8080,0x8040,0x83e0,0x9200,0xa900,0xc900,0x8480,0x0480,0x0240,0x0240,0x0180},
+ curf[19]={0,0,0x4000,0x6000,0x7000,0x7800,0x7c00,0x7e00,0x7f00,0x7f80,0x7c00,0x6c00,0x4600,0x0600,0x0300,0x0300,0x0180,0x0180,0};
+static struct rect curr(void){ return (struct rect){mx,my,12,19}; }
+static struct win*top(void){ for(int i=nw-1;i>=0;i--) if(!W[i]->min) return W[i]; return NULL; }
+static void hills(void){ // 重なる薄い層の壁紙。各列の境目の高さだけを覚えておく
+  for(int k=0;k<4;k++){ hill[k]=realloc(hill[k],sw*2); int per=sw*(5+k*2)/6+1,ph=sw*(k*37%100)/100,amp=sh*(9-k)/100,base=sh*(34+k*17)/100;
+    for(int x=0;x<sw;x++){ int t=(x+ph)%per*2000/per-1000,a=t<0?-t:t; hill[k][x]=base-(t<0?-1:1)*(i64)amp*a*(1000-a)/250000; } } }
+static void wall(struct surf*s){
+  for(int x=s->c.x;x<s->c.x+s->c.w;x++){ u32*p=s->px+(i64)(s->c.y-s->oy)*s->stride+x-s->ox; int y=s->c.y,e=y+s->c.h; for(int k=0;k<5&&y<e;k++){ int b=k<4?MIN(hill[k][x],e):e; for(;y<b;y++,p+=s->stride) *p=T.desk[k]; } } }
+static void fmt_time(char*b){ u64 t; SC(201,&t,0,0,0); t+=32400; int m=t/60%1440; snprintf(b,8,"%02d:%02d",m/60,m%60); clockm=m; }
+static int tabw(void){ int n=nw?nw:1; return MIN(168,(sw-ST-8-CK)/n); }
+static struct win*tab(int i){ // 帯の並びは開いた順 (pid 順)
+  struct win*l=NULL; for(int k=0;k<=i;k++){ struct win*b=NULL; for(int j=0;j<nw;j++) if((!l||W[j]->pid>l->pid)&&(!b||W[j]->pid<b->pid)) b=W[j]; if(!b) return NULL; l=b; } return l; }
+static void date(char*b){ u64 t; SC(201,&t,0,0,0); i64 z=(t+32400)/86400+719468,era=z/146097,doe=z%146097,yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153; int d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9; snprintf(b,16,"%d/%02d/%02d",(int)(yoe+era*400+(m<=2)),m,d); }
+static void bar(struct surf*s){
+  int y=sh-BAR; g_fill(s,0,y,sw,BAR,T.bar); g_fill(s,0,y,sw,1,T.bar_line); if(menu==1) g_round(s,5,y+5,ST-9,BAR-9,R_BTN,T.bar_line);
+  g_icon(s,12,y+8,3,I_LOGO);
+  int w=tabw(); struct win*f=top(); for(int i=0;i<nw;i++){ struct win*t=tab(i); if(!t) break; int x=ST+4+i*w,a=t==f; if(a||!t->min) g_round(s,x,y+5,w-6,BAR-9,R_BTN,a?T.acc:T.tab); g_ink=a?T.on:0; g_icon(s,x+9,y+12,1,t->icon); g_ink=0; int n=g_fit(t->title,-1,w-44,NULL); if(n>0) g_text(s,x+32,y+11,t->title,n,a?T.on:t->min?T.dim:T.text); }
+  char b[24],h[8]; date(b); fmt_time(h); char*d=strchr(b,'/')+1; int x=sw-16-g_textw(h,-1); g_text(s,x,y+11,h,-1,T.text); g_text(s,x-10-g_textw(d,-1),y+11,d,-1,T.dim); }
+static void drawmenu(struct surf*s){ struct rect r=menur(); g_fill(s,r.x,r.y,r.w,r.h,T.panel); g_frame(s,r.x,r.y,r.w,r.h,T.btn_line); g_ring(s,r.x,r.y,r.w,r.h,R_WIN,T.btn_line); for(int i=0;i<NI;i++){ int y=r.y+4+i*IH; if(!items[i].s){ g_fill(s,r.x+14,y+IH/2,r.w-28,1,T.line); continue; } if(i==hot) g_round(s,r.x+5,y+1,r.w-10,IH-2,R_BTN,T.acc); g_ink=i==hot?T.on:0; g_icon(s,r.x+16,y+9,1,items[i].icon); g_ink=0; g_text(s,r.x+44,y+8,items[i].s,-1,i==hot?T.on:T.text); } }
+static void icons(struct surf*s){ struct rect c=s->c; for(int i=0;i<3;i++){ struct rect r=icr(i); if(!r_and(c,r,&s->c)) continue; if(i==isel) for(int y=s->c.y;y<s->c.y+s->c.h;y++) for(int x=s->c.x;x<s->c.x+s->c.w;x++){ u32*p=s->px+(i64)(y-s->oy)*s->stride+x-s->ox; *p=g_blend(*p,T.acc,96); } g_icon(s,r.x+22,r.y+8,2,dicon[i].icon); int n=strlen(dicon[i].s),x=r.x+(r.w-g_textw(dicon[i].s,n))/2; g_text(s,x+1,r.y+53,dicon[i].s,n,T.on); g_text(s,x,r.y+52,dicon[i].s,n,T.text); } s->c=c; }
+static void drawwin(struct surf*s,struct win*w){
+  int f=w==top(),cw=w->w-2,ch=w->h-TH-1; u32 t=f?T.acc:T.off,c=f?T.on:T.off_text,bd=f?T.acc:T.edge; struct rect in={w->x+1,w->y+TH,cw,ch},v;
+  g_frame(s,w->x,w->y,w->w,w->h,bd); g_fill(s,w->x+1,w->y+1,cw,TH-1,t); g_ink=f?T.on:0; g_icon(s,w->x+10,w->y+8,1,w->icon); g_ink=0; int n=g_fit(w->title,-1,w->w-34-104,NULL); if(n>0) g_text(s,w->x+34,w->y+8,w->title,n,c);
+  int bx=w->x+w->w-1-BW-2,by=w->y+12; if(hw==w&&hb) g_round(s,bx-(hb-1)*BW+3,w->y+5,BW-6,22,R_BTN,hb==1?T.danger:f?T.pri:T.btn); u32 k=hw==w&&hb==1?T.on:c; int m=BW/2-5;
+  for(int i=0;i<10;i++){ g_fill(s,bx+m+i,by+i,1,1,k); g_fill(s,bx+m+9-i,by+i,1,1,k); } if(w->max==1){ g_frame(s,bx-BW+m,by+2,8,8,c); g_fill(s,bx-BW+m+2,by,8,1,c); g_fill(s,bx-BW+m+9,by,1,8,c); } else g_frame(s,bx-BW+m,by,10,10,c); g_fill(s,bx-BW*2+m,by+8,10,2,c);
+  struct rect b={in.x,in.y,MIN(cw,w->bw),MIN(ch,w->bh)}; if(r_and(s->c,b,&v)) for(int y=v.y;y<v.y+v.h;y++) memcpy(s->px+(i64)(y-s->oy)*s->stride+v.x-s->ox,w->px+(i64)(y-in.y)*w->bw+v.x-in.x,v.w*4);
+  if(b.w<cw) g_fill(s,in.x+b.w,in.y,cw-b.w,ch,T.panel); if(b.h<ch) g_fill(s,in.x,in.y+b.h,b.w,ch-b.h,T.panel); if(!w->max) g_ring(s,w->x,w->y,w->w,w->h,R_WIN,bd); }
+// k: 0=メニュー 1=下の帯 2..=上の窓から順 最後=壁紙。重なった所は一番上のものだけを描く
+static void visit(struct surf*s,struct rect r,int k);
+// 角の丸い層: いったん四角く描いたあと、四隅だけ下の景色を描いて混ぜる
+static void cutcorners(struct surf*s,struct rect i,struct rect l,int k){
+  for(int q=0;q<4;q++){ struct rect o,b={q&1?l.x+l.w-R_WIN:l.x,q&2?l.y+l.h-R_WIN:l.y,R_WIN,R_WIN}; if(!r_and(i,b,&o)) continue; u32 t[R_WIN*R_WIN],*p=s->px+(i64)(o.y-s->oy)*s->stride+o.x-s->ox;
+    for(int y=0;y<o.h;y++) memcpy(t+y*R_WIN,p+(i64)y*s->stride,o.w*4); visit(s,o,k+1);
+    for(int y=0;y<o.h;y++) for(int x=0;x<o.w;x++){ int xx=o.x+x,yy=o.y+y; u32*d=p+(i64)y*s->stride+x; *d=g_blend(*d,t[y*R_WIN+x],g_cov(R_WIN,q&1?l.x+l.w-1-xx:xx-l.x,q&2?l.y+l.h-1-yy:yy-l.y)); } } }
+static void visit(struct surf*s,struct rect r,int k){
+  for(;;k++){
+    struct rect l,i; struct win*w=NULL; if(k==0){ if(!menu) continue; l=menur(); } else if(k==1) l=(struct rect){0,sh-BAR,sw,BAR}; else if(k<2+nw){ w=W[nw+1-k]; if(w->min) continue; l=wr(w); } else { s->c=r; wall(s); icons(s); return; }
+    if(!r_and(r,l,&i)) continue; s->c=i; if(k==0) drawmenu(s); else if(k==1) bar(s); else drawwin(s,w); if(k==0||(w&&!w->max)) cutcorners(s,i,l,k);
+    if(i.y>r.y) visit(s,(struct rect){r.x,r.y,r.w,i.y-r.y},k+1); if(i.y+i.h<r.y+r.h) visit(s,(struct rect){r.x,i.y+i.h,r.w,r.y+r.h-i.y-i.h},k+1); if(i.x>r.x) visit(s,(struct rect){r.x,i.y,i.x-r.x,i.h},k+1); if(i.x+i.w<r.x+r.w) visit(s,(struct rect){i.x+i.w,i.y,r.x+r.w-i.x-i.w,i.h},k+1); return; } }
+static void paint(void){
+  for(int d=0;d<nd;d++){ struct rect r=dm[d]; int step=MAX(1,scrn/r.w);
+    for(int y=r.y;y<r.y+r.h;y+=step){ struct rect b={r.x,y,r.w,MIN(step,r.y+r.h-y)},c; struct surf s={scr,b.w,b.x,b.y,b}; visit(&s,b,0);
+      if(r_and(b,curr(),&c)) for(int yy=c.y;yy<c.y+c.h;yy++) for(int xx=c.x;xx<c.x+c.w;xx++){ int m=0x8000>>(xx-mx),l=yy-my; u32*p=scr+(i64)(yy-b.y)*b.w+xx-b.x; if(cur[l]&m) *p=0x0a1216; else if(curf[l]&m) *p=0xffffff; }
+      struct { u64 buf; int st,x,y,w,h,pad; } q={(u64)scr,b.w,b.x,b.y,b.w,b.h,0}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; } }
+  nd=0; }
+
+// ---- 窓の操作 ----
+static void send(struct win*w,struct uev e){ write(w->fd,&e,sizeof e); }
+static void ask(struct win*w){ send(w,(struct uev){EV_SIZE,0,0,w->w-2,w->h-TH-1}); }
+static struct rect barr(void){ return (struct rect){0,sh-BAR,sw,BAR}; }
+static void raise_(struct win*w){ struct win*o=top(); if(w->min){ w->min=0; damage(wr(w)); } int i=0; while(W[i]!=w) i++; for(;i<nw-1;i++) W[i]=W[i+1]; W[nw-1]=w; if(o==w){ damage(barr()); return; } damage(wr(w)); if(o) damage((struct rect){o->x,o->y,o->w,TH}),damage(wr(o)); damage(barr()); send(w,(struct uev){EV_FOCUS}); }
+static void drop(struct win*w){ damage(wr(w)); int i=0; if(hw==w) hw=NULL; while(W[i]!=w) i++; nw--; for(;i<nw;i++) W[i]=W[i+1]; SC(11,w->px,w->sz,0,0); close(w->fd); free(w); struct win*t=top(); if(t) damage(wr(t)); damage(barr()); }
+static void place(struct win*w,struct rect r){ struct rect o=wr(w); int rs=o.w!=r.w||o.h!=r.h; w->x=r.x; w->y=r.y; w->w=r.w; w->h=r.h; damage(r); damage_minus(o,r); if(rs) ask(w); }
+static struct rect snap(int m){ return m==2?(struct rect){0,0,sw/2,sh-BAR}:m==3?(struct rect){sw/2,0,sw-sw/2,sh-BAR}:(struct rect){0,0,sw,sh-BAR}; }
+static void setmax(struct win*w,int m){ if(w->max==m) return; if(!w->max) w->old=wr(w); w->max=m; place(w,m?snap(m):w->old); damage(wr(w)); }   // 0=元の大きさ 1=最大化 2=左半分 3=右半分
+static void maximize(struct win*w){ setmax(w,w->max==1?0:1); }
+static void minimize(struct win*w){ w->min=1; damage(wr(w)); struct win*t=top(); if(t) damage(wr(t)); damage(barr()); }
+static void run(char*const*a){ flush(); if(fork()==0){ SC(112,0,0,0,0); i64 n=open("/dev/null",O_RDWR,0); dup2(n,0); dup2(n,1); dup2(n,2); char p[64]; snprintf(p,64,"/bin/%s",a[0]); execve(p,a,environ); exit_now(127); } }
+static void run1(const char*n){ char*a[]={(char*)n,NULL}; run(a); }
+static void setmenu(int on){ if(menu){ damage(menur()); damage(barr()); } menu=on; hot=-1; if(!on) return; items=on==1?mstart:mdesk; NI=on==1?7:4; int h=NI*IH+8; px_=on==1?GAP:MIN(mx,sw-MW); py_=on==1?sh-BAR-h-GAP:MIN(my,sh-BAR-h); damage(menur()); damage(barr()); }
+static void open_(int k){ run1(k==I_TERM?"term":k==I_FILES?"files":k==I_SET?"settings":k==I_RESTART?"reboot":"poweroff"); }
+static void choose(int i){ int k=items[i].icon; setmenu(0); if(k==I_CONSOLE) quit=1; else open_(k); }
+
+// ---- アプリからの頼み ----
+static u32*map(struct req*r,u64*sz){
+  char p[64]; snprintf(p,64,GDIR"/%d.%d",r->pid,r->serial); i64 f=open(p,O_RDWR,0); if(f<0) return NULL; struct st s; i64 m=-1; *sz=((u64)r->w*r->h*4+4095)&~4095ULL; if(r->w>0&&r->h>0&&r->w<=8192&&r->h<=8192&&SC(5,f,&s,0,0)>=0&&(u64)s.size>=*sz) m=sys6(9,0,*sz,1,1,f,0); close(f); unlink(p); return m<0?NULL:(u32*)m; }
+static void request(struct req*r){
+  struct win*w=NULL; for(int i=0;i<nw;i++) if(W[i]->pid==r->pid) w=W[i]; r->text[35]=0;
+  if(r->type==RQ_OPEN&&!w&&nw<MAXWIN){
+    char p[64]; snprintf(p,64,GDIR"/%d.ev",r->pid); i64 f=open(p,O_WR|04000|O_CLOEXEC,0); unlink(p); if(f<0) return; u64 sz; u32*m=map(r,&sz); if(!m){ close(f); return; } static int n; w=malloc(sizeof*w); memset(w,0,sizeof*w); w->pid=r->pid; w->fd=f; w->px=m; w->sz=sz; w->bw=r->w; w->bh=r->h; strcpy(w->title,r->text); w->icon=r->x;
+    w->w=MIN(r->w+2,sw); w->h=MIN(r->h+TH+1,sh-BAR); w->x=MIN(100+n%6*30,sw-w->w); w->y=MIN(16+n%6*30,sh-BAR-w->h); n++; struct win*o=top(); W[nw++]=w; damage(wr(w)); if(o) damage(wr(o)); damage(barr()); send(w,(struct uev){EV_FOCUS}); if(w->w!=r->w+2||w->h!=r->h+TH+1) ask(w); return; }
+  if(r->type==RQ_STAT){ char b[80]; int k=snprintf(b,80,"%llu %llu %d\n",st_px,st_blit,nw); i64 f=open(GDIR"/stat",O_WR|O_CREAT|O_TRUNC,0600); write(f,b,k); close(f); return; }
+  if(r->type==RQ_THEME){ g_init(); damage((struct rect){0,0,sw,sh}); for(int i=0;i<nw;i++) send(W[i],(struct uev){EV_THEME}); return; }
+  if(r->type==RQ_REDRAW){ damage((struct rect){0,0,sw,sh}); return; }
+  if(!w) return;
+  if(r->type==RQ_BUF){ u64 sz; u32*m=map(r,&sz); if(!m) return; SC(11,w->px,w->sz,0,0); w->px=m; w->sz=sz; w->bw=r->w; w->bh=r->h; if(!w->min) damage((struct rect){w->x+1,w->y+TH,w->w-2,w->h-TH-1}); }
+  if(r->type==RQ_DAMAGE&&!w->min){ struct rect d,in={w->x+1,w->y+TH,w->w-2,w->h-TH-1}; if(r_and((struct rect){in.x+r->x,in.y+r->y,r->w,r->h},in,&d)) damage(d); }
+  if(r->type==RQ_TITLE){ strcpy(w->title,r->text); damage((struct rect){w->x,w->y,w->w,TH}); damage(barr()); } }
+
+// ---- 入力 ----
+static struct win*grab; static int gm,gx,gy; static struct rect gr;   // gm: 1=移動 2=中身へ渡す 4..=端 (4 左 8 右 16 上 32 下)
+static int btn_at(struct win*w){ if(!w||my<w->y+1||my>=w->y+TH||mx>=w->x+w->w-1) return 0; int b=(w->x+w->w-1-2-mx)/BW+1; return b>0&&b<4?b:0; }
+static int edge(struct win*w,int x,int y){ if(w->max) return 0; int e=0; if(x<w->x+EDGE) e|=4; if(x>=w->x+w->w-EDGE) e|=8; if(y<w->y+3) e|=16; if(y>=w->y+w->h-EDGE) e|=32; if((e&12)&&y>=w->y+w->h-14) e|=32; if((e&32)&&x>=w->x+w->w-14) e|=8; if((e&32)&&x<w->x+14) e|=4; return e; }
+static struct win*at(int x,int y){ for(int i=nw-1;i>=0;i--){ struct win*w=W[i]; if(!w->min&&x>=w->x-2&&y>=w->y-2&&x<w->x+w->w+3&&y<w->y+w->h+3) return w; } return NULL; }
+static void fwd(struct win*w,int type,int code,int mods){ send(w,(struct uev){type,mx-w->x-1,my-w->y-TH,0,0,code,mods}); }
+static int item(void){ struct rect r=menur(); if(!menu||mx<r.x||mx>=r.x+r.w||my<r.y+4||my>=r.y+4+NI*IH) return -1; int i=(my-r.y-4)/IH; return items[i].s?i:-1; }
+static void press(int code,int mods){
+  if(menu){ int i=item(); if(i>=0){ choose(i); return; } struct rect r=menur(); if(mx<r.x+r.w&&my>=r.y&&my<r.y+r.h) return; int st=menu==1&&my>=sh-BAR&&mx<ST; setmenu(0); if(st) return; }
+  if(my>=sh-BAR){ if(code!=1) return; if(mx<ST){ setmenu(1); return; } int i=(mx-ST-4)/tabw(); if(mx>=ST+4&&i<nw){ struct win*w=tab(i); if(w&&w==top()) minimize(w); else if(w) raise_(w); } return; }
+  struct win*w=at(mx,my); static u64 last; static struct win*lw; u64 t=now_ms();
+  if(!w){ int o=isel; isel=-1; for(int i=0;i<3;i++) if(r_and((struct rect){mx,my,1,1},icr(i),NULL)) isel=i; if(o>=0) damage(icr(o)); if(isel>=0) damage(icr(isel)); if(code==2&&isel<0) setmenu(2); if(code==1&&isel>=0){ if(lw==(void*)&dicon[isel]&&t-last<450){ open_(dicon[isel].icon); last=0; } else lw=(void*)&dicon[isel],last=t; } return; }
+  if(isel>=0) damage(icr(isel)),isel=-1; if(w!=top()) raise_(w);
+  gx=mx; gy=my; gr=wr(w); if((mods&M_ALT)&&code==1&&!w->max){ grab=w; gm=1; return; } int e=code==1?edge(w,mx,my):0; if(e){ grab=w; gm=e; return; }
+  if(my<w->y+TH){ if(code!=1) return; int b=btn_at(w); if(b==1){ fwd(w,EV_CLOSE,0,0); return; } if(b==2){ maximize(w); return; } if(b==3){ minimize(w); return; } if(lw==w&&t-last<400){ maximize(w); last=0; return; } lw=w; last=t; grab=w; gm=1; return; }
+  grab=w; gm=2; fwd(w,EV_DOWN,code,mods); }
+static void moved(void){
+  if(menu){ int h=item(); if(h!=hot){ struct rect r=menur(); int o=hot; hot=h; if(o>=0) damage((struct rect){r.x,r.y+4+o*IH,r.w,IH}); if(h>=0) damage((struct rect){r.x,r.y+4+h*IH,r.w,IH}); } }
+  if(!grab){ struct win*w=my<sh-BAR?at(mx,my):NULL; int b=btn_at(w); if(!b) w=NULL; if(w!=hw||b!=hb){ if(hw) damage((struct rect){hw->x+hw->w-140,hw->y,140,TH}); hw=w; hb=b; if(w) damage((struct rect){w->x+w->w-140,w->y,140,TH}); } return; }
+  if(gm==1&&grab->max){ if(mx-gx<6&&gx-mx<6&&my-gy<6) return; struct rect o=grab->old; o.x=mx-o.w/2; o.y=MAX(0,my-TH/2); grab->old=o; setmax(grab,0); gr=o; gx=mx; gy=my; return; }   // 最大化した窓を引っぱると元の大きさに戻って付いてくる
+  int dx=mx-gx,dy=my-gy; struct rect r=gr; if(gm==2){ fwd(grab,EV_MOVE,0,0); return; }
+  if(gm==1){ r.x+=dx; r.y=MAX(0,MIN(r.y+dy,sh-BAR-TH)); r.x=MAX(40-r.w,MIN(r.x,sw-40)); } else { if(gm&8) r.w=MAX(180,r.w+dx); if(gm&32) r.h=MAX(90,r.h+dy); if(gm&4){ int n=MAX(180,r.w-dx); r.x+=r.w-n; r.w=n; } if(gm&16){ int n=MAX(90,r.h-dy); r.y+=r.h-n; r.h=n; } }
+  struct rect o=wr(grab); if(r.x!=o.x||r.y!=o.y||r.w!=o.w||r.h!=o.h) place(grab,r); }
+static void key(int c,int m){
+  struct win*t=top(); if(c==K_WIN){ setmenu(menu?0:1); return; }
+  if((m&M_WIN)&&c!=K_WIN){ if(menu) setmenu(0); if(c=='e') open_(I_FILES); else if(c=='i') open_(I_SET); else if(c=='r'||c=='x'||c=='\r') open_(I_TERM); else if(c=='d'||c=='m'){ for(int i=0;i<nw;i++) if(!W[i]->min) minimize(W[i]); } else if(t){ if(c==K_LEFT) setmax(t,2); if(c==K_RIGHT) setmax(t,3); if(c==K_UP) setmax(t,1); if(c==K_DOWN){ if(t->max) setmax(t,0); else minimize(t); } } return; }
+  if(menu){ if(c==27) setmenu(0); else if(c==K_UP||c==K_DOWN){ int h=hot; do h=((c==K_UP?h-1:h+1)+NI+(h<0&&c==K_UP))%NI; while(!items[h].s); hot=h; damage(menur()); } else if(c=='\r'&&hot>=0) choose(hot); return; }
+  if(m&M_ALT){ if(c=='\t'){ if(nw>1) raise_(W[0]); else if(nw) raise_(W[0]); return; } if(c==K_F4){ if(t) fwd(t,EV_CLOSE,0,0); return; } if(c==K_F1){ setmenu(1); return; } if(c=='\r'){ run1("term"); return; } if(c==K_UP){ if(t) maximize(t); return; } if(c==K_DOWN){ if(t) minimize(t); return; } }
+  if(t) send(t,(struct uev){EV_KEY,0,0,0,0,c,m}); }
+static void setsize(int w,int h){ sw=w; sh=h; scrn=MAX(w*48,65536/4); scr=realloc(scr,scrn*4); hills(); nd=0; damage((struct rect){0,0,w,h}); for(int i=0;i<nw;i++){ struct win*x=W[i]; if(x->max) place(x,snap(x->max)); else { x->x=MAX(40-x->w,MIN(x->x,w-40)); x->y=MAX(0,MIN(x->y,h-BAR-TH)); } } }
+
+int main(int c,char**v){
+  if(c>1&&(!strcmp(v[1],"--stat")||!strcmp(v[1],"--redraw"))){ // 試験用: 今までに画面へ写した画素数と回数、窓の数 / 全体を描き直す
+    i64 f=open(GDIR"/server",O_WR|04000,0); if(f<0){ eprintf("desktop: not running\n"); return 1; } struct req r={v[1][2]=='s'?RQ_STAT:RQ_REDRAW}; if(v[1][2]!='s'){ write(f,&r,sizeof r); return 0; }
+    unlink(GDIR"/stat"); write(f,&r,sizeof r); for(int i=0;i<100;i++){ u64 t[2]={0,10000000}; SC(35,t,0,0,0); i64 g=open(GDIR"/stat",0,0); if(g>=0){ char b[80]; i64 k=read(g,b,80); if(k>0){ outn(b,k); return 0; } close(g); } } return 1; }
+  disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; const char*want=c>1?v[1]:ioctl(disp,0x4c01,sz)<0?"800x600":NULL;
+  if(want&&write(disp,want,strlen(want))<0){ eprintf("desktop: this display cannot show graphics (%s)\nUse a VGA, bochs-display, virtio-gpu or VirtualBox display.\n",want); return 1; } if(ioctl(disp,0x4c01,sz)<0) return 1;
+  inf=open("/dev/input",04000|O_CLOEXEC,0); if(inf<0){ eprintf("desktop: already running\n"); return 1; }
+  g_init(); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; setsize(sz[0],sz[1]); { char*a[]={"update","--notify",NULL}; run(a); }   // 刺さったままの USB メモリも見る
+  while(!quit){
+    paint(); struct pollfd p[MAXWIN+2]={{inf,1,0},{srv,1,0}}; int n=2; for(int i=0;i<nw;i++) p[n++]=(struct pollfd){W[i]->fd,0,0}; u64 t; SC(201,&t,0,0,0); SC(7,p,n,(60-t%60)*1000+50,0); int st; while(waitpid(-1,&st,1)>0);
+    struct iev q[32]; i64 r; int ox=mx,oy=my; struct rect oc=curr();
+    while((r=read(inf,q,sizeof q))>0) for(int i=0;i<r/(int)sizeof*q;i++){ struct iev*e=&q[i];
+      if(e->type==IE_MOVE){ mx=e->x; my=e->y; moved(); } else if(e->type==IE_BTN){ if(e->btn&e->code){ if(!grab) press(e->code,e->mods); } else if(grab&&!(e->btn&7)){ struct win*g=grab; if(gm==2) fwd(g,EV_UP,e->code,e->mods); if(gm==1&&(mx!=gx||my!=gy)){ if(mx<=0) setmax(g,2); else if(mx>=sw-1) setmax(g,3); else if(my<=0) setmax(g,1); } grab=NULL; moved(); } }
+      else if(e->type==IE_WHEEL){ struct win*w=at(mx,my); if(w) fwd(w,EV_WHEEL,e->x,e->mods); } else if(e->type==IE_KEY) key(e->code,e->mods); else if(e->type==IE_SIZE) setsize(e->x,e->y); }
+    if(ox!=mx||oy!=my){ damage(oc); damage(curr()); }
+    struct req rq[16]; while((r=read(srv,rq,sizeof rq))>0) for(int i=0;i<r/(int)sizeof*rq;i++) request(&rq[i]);
+    for(int i=2;i<n;i++) if(p[i].re&8) for(int k=0;k<nw;k++) if(W[k]->fd==p[i].fd){ if(grab==W[k]) grab=NULL; drop(W[k]); break; }
+    SC(201,&t,0,0,0); if((int)((t+32400)/60%1440)!=clockm) damage((struct rect){sw-CK,sh-BAR,CK,BAR}); }
+  unlink(GDIR"/server"); return 0; }

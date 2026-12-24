@@ -1,0 +1,175 @@
+// デバイス: VGA 文字画面 (ANSI エスケープ対応) / シリアル / キーボード / TTY / ATA ディスク
+#include "k.h"
+#include "vt.h"
+#define COM 0x3f8
+enum { ICRNL=0x100, INLCR=0x40, IGNCR=0x80, OPOST=1, ONLCR=4, ISIG=1, ICANON=2, ECHO=8, ECHOE=0x10, ECHOK=0x20, ECHONL=0x40, ECHOCTL=0x200, IEXTEN=0x8000, TOSTOP=0x100 };
+#define TIO0 {ICRNL,OPOST|ONLCR,0xbf,ISIG|ICANON|ECHO|ECHOE|ECHOK|ECHOCTL|IEXTEN,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22}}
+static struct tty con;
+static void vcur(void){ con_flush(cy*cols+cx,0); }
+void con_tick(void){ int w,h; in_tick(0); if(!(ticks&1)&&gfx_want(&w,&h)) con_mode(w,h); if(con_pending()) con_flush(cy*cols+cx,1); }
+static int have_serial;
+static void sputc(u8 c){ if(!have_serial) return; for(int i=0;i<100000&&!(inb(COM+5)&0x20);i++); outb(COM,c); }
+static void conc(u8 c){ vputc(c); sputc(c); }
+void con_write(const char*s,u64 n){ while(n--){ if(*s=='\n') conc('\r'); conc(*s++); } vcur(); }
+void con_init(void){
+  outb(COM+1,0); outb(COM+3,0x80); outb(COM,1); outb(COM+1,0); outb(COM+3,3); outb(COM+2,0xc7); outb(COM+4,0x0b);
+  outb(COM+7,0x5a); have_serial=inb(COM+7)==0x5a; if(have_serial) outb(COM+1,1);
+  con.tio=(struct termios)TIO0; con.refs=1; gfx_init(); con.winr=rows; con.winc=cols; vcur();
+}
+// 画面の解像度を変える (/dev/display への書き込み)
+int con_mode(int w,int h){ int e=gfx_mode(w,h); if(e) return e; con.winr=rows; con.winc=cols; vcur(); if(con.fgpg) kill_group(con.fgpg,SIGWINCH); gfx_size(&w,&h); in_push(IE_SIZE,0,w,h); return 0; }
+void con_redraw(void){ gfx_redraw(); con_flush(cy*cols+cx,1); }
+
+// ---- TTY ----
+static struct tty*ptys[33]; void pts_node(int n,int add);
+static void pout(struct tty*t,const u8*b,u64 n,int nl){ for(;n--;b++){ if(nl&&*b=='\n'&&t->ow-t->or<OUTSZ) t->out[t->ow++%OUTSZ]='\r'; if(t->ow-t->or<OUTSZ) t->out[t->ow++%OUTSZ]=*b; } wakeup(&t->out); poll_wake(); }
+static void tout(struct tty*t,const char*b,u64 n){ if(t->id) pout(t,(const u8*)b,n,1); else con_write(b,n); }
+static void rpush(struct tty*t,int c){ if(t->rw-t->rr<4096){ t->rb[t->rw++%4096]=c; if(c=='\n'||c==0x100) t->lines++; } }
+static void echo(struct tty*t,int c){ if(!(t->tio.l&ECHO)) return; if(c<32&&c!='\n'&&c!='\t'&&(t->tio.l&ECHOCTL)){ char b[2]={'^',c+64}; tout(t,b,2); } else tout(t,(char[]){c},1); }
+static void rub(struct tty*t){ int c=t->lb[--t->ln]; while((c&0xc0)==0x80&&t->ln) c=t->lb[--t->ln]; if(t->tio.l&ECHO){ tout(t,"\b \b",3); if(c<32) tout(t,"\b \b",3); } }
+static void wake(struct tty*t){ wakeup(t); poll_wake(); }
+static void tinput(struct tty*t,int c){
+  struct termios*o=&t->tio; u8*lb=t->lb;
+  if(c=='\r'){ if(o->i&IGNCR) return; if(o->i&ICRNL) c='\n'; } else if(c=='\n'&&(o->i&INLCR)) c='\r';
+  if((o->l&ISIG)&&c){
+    int s= c==o->cc[0]?SIGINT: c==o->cc[1]?SIGQUIT: c==o->cc[10]?SIGTSTP:0;
+    if(s){ echo(t,c); t->ln=0; t->rr=t->rw; t->lines=0; if(t->fgpg) kill_group(t->fgpg,s); return; }
+  }
+  if(o->l&ICANON){
+    if(c==o->cc[2]||c=='\b'){ if(t->ln) rub(t); return; }
+    if(c==o->cc[3]){ while(t->ln) rub(t); return; }
+    if(c==o->cc[14]){ while(t->ln&&lb[t->ln-1]==' ') rub(t); while(t->ln&&lb[t->ln-1]!=' ') rub(t); return; }
+    if(c==o->cc[4]||c=='\n'){ if(c=='\n'&&(o->l&(ECHO|ECHONL))) tout(t,"\n",1); for(int i=0;i<t->ln;i++) rpush(t,lb[i]); t->ln=0; rpush(t,c=='\n'?'\n':0x100); wake(t); return; }
+    if(t->ln<1000){ lb[t->ln++]=c; echo(t,c); } return;
+  }
+  echo(t,c); rpush(t,c); wake(t);
+}
+void tty_input(int c){ tinput(&con,c); }
+static int tready(struct tty*t){ return (t->tio.l&ICANON)?t->lines>0:t->rw!=t->rr; }
+int tty_poll(struct tty*t){ return t->dead?17:(!t->id||OUTSZ-(t->ow-t->or)>=1024?4:0)|(tready(t)?1:0); }
+i64 tty_read(struct tty*t,u64 u,u64 n,int nb){
+  if(!n) return 0; struct termios*o=&t->tio;
+  while(current->tty==t->id&&current->pgid!=t->fgpg&&t->fgpg){           // 裏で動くプロセスが読もうとしたら止める
+    if(current->sig->a[SIGTTIN].handler==1||(current->blocked&SIGBIT(SIGTTIN))) return -EIO;
+    kill_group(current->pgid,SIGTTIN); return -ERESTART;
+  }
+  int timed=!(o->l&ICANON)&&o->cc[6]==0; u64 dl=timed?ticks+o->cc[5]*(HZ/10):0;
+  while(!tready(t)){
+    if(t->dead) return 0; if(nb) return -EAGAIN; if(timed&&ticks>=dl) return 0;
+    int r=sleep_on(t,dl); if(r==-EINTR) return -ERESTART;
+  }
+  u64 k=0;
+  while(k<n&&t->rr!=t->rw){
+    int c=t->rb[t->rr++%4096]; if(c=='\n'||c==0x100) t->lines--;
+    if(c==0x100){ if(!(o->l&ICANON)) continue; break; }
+    u8 b=c; if(copy_to_user(u+k,&b,1)) return -EFAULT; k++;
+    if(c=='\n'&&(o->l&ICANON)) break;
+  }
+  return k;
+}
+i64 tty_write(struct tty*t,u64 u,u64 n,int nb){
+  char b[256]; u64 k=0; int nl=(t->tio.o&OPOST)&&(t->tio.o&ONLCR);
+  while(k<n){ u64 m=MIN(n-k,256);
+    if(t->id){ if(t->dead) return -EIO; if(OUTSZ-(t->ow-t->or)<512){ if(nb) return k?(i64)k:-EAGAIN; if(sleep_on(&t->ow,0)==-EINTR) return k?(i64)k:-ERESTART; continue; } }
+    if(copy_from_user(b,u+k,m)) return k?(i64)k:-EFAULT;
+    if(t->id) pout(t,(u8*)b,m,nl); else if(nl) con_write(b,m); else { for(u64 i=0;i<m;i++) conc(b[i]); vcur(); }
+    k+=m; }
+  return n;
+}
+i64 tty_ioctl(struct tty*t,u64 cmd,u64 a){
+  int v;
+  switch(cmd){
+  case 0x5401: return copy_to_user(a,&t->tio,36);
+  case 0x5404: t->rr=t->rw; t->lines=0; t->ln=0; /* fallthrough */
+  case 0x5402: case 0x5403: { int was=t->tio.l&ICANON; if(copy_from_user(&t->tio,a,36)) return -EFAULT;
+    if(was&&!(t->tio.l&ICANON)){ for(int i=0;i<t->ln;i++) rpush(t,t->lb[i]); t->ln=0; } wake(t); return 0; }
+  case 0x540b: t->rr=t->rw; t->lines=0; t->ln=0; return 0;
+  case 0x540e: current->tty=t->id; t->fgpg=current->pgid; return 0;
+  case 0x540f: v=t->fgpg; return copy_to_user(a,&v,4);
+  case 0x5410: if(copy_from_user(&v,a,4)) return -EFAULT; t->fgpg=v; return 0;
+  case 0x5413: { u16 w[4]={t->winr,t->winc,0,0}; return copy_to_user(a,w,8); }
+  case 0x5414: { u16 w[4]; if(copy_from_user(w,a,8)) return -EFAULT; int d=t->winr!=w[0]||t->winc!=w[1]; t->winr=w[0]; t->winc=w[1]; if(d&&t->id&&t->fgpg) kill_group(t->fgpg,SIGWINCH); return 0; }
+  case 0x541b: v=t->rw-t->rr; return copy_to_user(a,&v,4);
+  case 0x5422: current->tty=-1; return 0;
+  case 0x5429: v=current->sid; return copy_to_user(a,&v,4);
+  case 0x80045430: if(!t->id) return -ENOTTY; v=t->id-1; return copy_to_user(a,&v,4);
+  case 0x40045431: return t->id?0:-ENOTTY;
+  }
+  return -ENOTTY;
+}
+void serial_irq(void){ while(inb(COM+5)&1) tty_input(inb(COM)); }
+
+// ---- 仮想端末: /dev/ptmx を開くと /dev/pts/N ができる ----
+struct tty*tty_of(struct file*f){ int d=f->ino?f->ino->dev:0,n=current->tty; if(f->tty) return f->tty; if(d==DEV_CONS||(d==DEV_TTY&&n==0)) return &con; return d==DEV_TTY&&n>0?ptys[n]:NULL; }
+void tty_put(struct tty*t){ if(!t->id||--t->refs) return; ptys[t->id]=NULL; kfree(t->out); kfree(t); }
+int ptmx_open(struct file*f){
+  int n=1; while(n<33&&ptys[n]) n++; if(n==33) return -EAGAIN; struct tty*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; t->out=kmalloc(OUTSZ); if(!t->out){ kfree(t); return -ENOMEM; }
+  t->id=n; t->refs=1; t->winr=25; t->winc=80; t->tio=(struct termios)TIO0; ptys[n]=f->tty=t; pts_node(n-1,1); return 0; }
+int pts_open(struct file*f,int noctty){ struct tty*t=ptys[f->ino->pid+1]; if(!t||t->dead) return -EIO; t->refs++; t->slaves++; t->opened=1; f->tty=t; if(!noctty&&current->sid==current->pid&&current->tty<0){ current->tty=t->id; t->fgpg=current->pgid; } return 0; }
+void pts_close(struct tty*t){ t->slaves--; wakeup(&t->out); poll_wake(); tty_put(t); }
+void ptmx_close(struct tty*t){   // 窓が閉じられた: 中のプログラムに知らせる
+  t->dead=1; pts_node(t->id-1,0); for(struct task*k=tasks;k;k=k->next) if(k->tty==t->id&&k->leader==k&&k->state!=ZOMBIE){ send_sig(k,SIGHUP); send_sig(k,SIGCONT); } wake(t); wakeup(&t->ow); tty_put(t); }
+i64 ptmx_read(struct tty*t,u64 u,u64 n,int nb){
+  while(t->or==t->ow){ if(t->opened&&!t->slaves) return -EIO; if(nb) return -EAGAIN; if(sleep_on(&t->out,0)==-EINTR) return -ERESTART; }
+  u64 k=0; while(k<n&&t->or!=t->ow){ u32 o=t->or%OUTSZ; u64 m=MIN(MIN(n-k,t->ow-t->or),OUTSZ-o); if(copy_to_user(u+k,t->out+o,m)) return -EFAULT; t->or+=m; k+=m; } wakeup(&t->ow); poll_wake(); return k; }
+i64 ptmx_write(struct tty*t,u64 u,u64 n){ for(u64 k=0;k<n;k++){ u8 c; if(copy_from_user(&c,u+k,1)) return k?(i64)k:-EFAULT; tinput(t,c); } return n; }
+int ptmx_poll(struct tty*t){ return 4|(t->or!=t->ow?1:0)|(t->opened&&!t->slaves?16:0); }
+
+// ---- キーボード (スキャンコード set1, JIS / US 配列) ----
+int keymap_jp=1;
+static const char us0[]="\0\0331234567890-=\177\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
+static const char us1[]="\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
+static const char jp0[]="\0\0331234567890-^\177\tqwertyuiop@[\r\0asdfghjkl;:`\0]zxcvbnm,./\0*\0 ";
+static const char jp1[]="\0\033!\"#$%&'()\0=~\177\tQWERTYUIOP`{\r\0ASDFGHJKL+*~\0}ZXCVBNM<>?\0*\0 ";
+static int keyc; static void keys(const char*s){ if(in_open) in_push(IE_KEY,0x100+keyc,0,0); else while(*s) tty_input(*s++); }
+static void kput(int c){ if(in_open) in_push(IE_KEY,c,0,0); else tty_input(c); }
+void kbd_irq(void){
+  static int shift,ctrl,alt,win,caps,e0;
+  int st; while((st=inb(0x64))&1){
+    u8 c=inb(0x60); if(st&0x20){ mouse_byte(c); continue; } if(c==0xe0){ e0=1; continue; }
+    int up=c&0x80,x=e0; c&=0x7f; e0=0; keyc=c;
+    if(!x&&(c==0x2a||c==0x36)){ shift=!up; continue; } if(x&&c==0x2a) continue;
+    if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up) continue; if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,0,0); continue; }
+    if(c==0x3a){ caps^=1; continue; }
+    if(x||(c>=0x47&&c<=0x53)){
+      switch(c){ case 0x48: keys("\033[A"); break; case 0x50: keys("\033[B"); break; case 0x4d: keys("\033[C"); break; case 0x4b: keys("\033[D"); break;
+      case 0x47: keys("\033[H"); break; case 0x4f: keys("\033[F"); break; case 0x49: keys("\033[5~"); break; case 0x51: keys("\033[6~"); break;
+      case 0x53: keys("\033[3~"); break; case 0x52: keys("\033[2~"); break; case 0x1c: kput('\r'); break; case 0x35: kput('/'); break; case 0x5b: case 0x5c: if(in_open) in_push(IE_KEY,0x15b,0,0); break; }
+      continue;
+    }
+    int k=0; if(c<0x3a) k=(keymap_jp?(shift?jp1:jp0):(shift?us1:us0))[c];
+    else if(c==0x73) k=shift?'_':'\\'; else if(c==0x7d) k=shift?'|':'\\'; else if(c==0x56) k=shift?'_':'\\';
+    if(!k) continue;
+    if(caps&&((k>='a'&&k<='z')||(k>='A'&&k<='Z'))) k^=32;
+    if(ctrl){ if(k==' ') k=0; else k&=0x1f; }
+    if(in_open) in_push(IE_KEY,k&255,0,0); else { if(alt) tty_input(27); tty_input(k); }
+  }
+}
+
+// ---- ATA PIO (LBA28)。unit: 0 = プライマリ・マスター (起動ディスク)、1-3 = 残り ----
+static int ata_wait(u16 p,int drq){ for(int i=0;i<10000000;i++){ u8 s=inb(p+7); if(s==0xff) return -EIO; if(s&0x80) continue; if(s&0x21) return -EIO; if(!drq||(s&8)) return 0; } return -EIO; }
+static int ata_rw(int unit,u32 lba,void*buf,u32 n,int wr){
+  u16*b=buf; u16 p=unit&2?0x170:0x1f0,ct=p+0x206;
+  while(n){
+    u32 k=MIN(n,128); if(ata_wait(p,0)) return -EIO;
+    outb(ct,2); outb(p+6,0xe0|(unit&1)<<4|((lba>>24)&15)); if(unit){ for(int i=0;i<4;i++) inb(ct); if(ata_wait(p,0)) return -EIO; } outb(p+2,k); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0x30:0x20);
+    for(int i=0;i<4;i++) inb(ct);
+    for(u32 s=0;s<k;s++,b+=256){ if(ata_wait(p,1)) return -EIO; u16*q=b; u64 c=256;
+      if(wr) __asm__ volatile("rep outsw":"+S"(q),"+c"(c):"d"(p):"memory"); else __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); }
+    if(wr){ if(ata_wait(p,0)) return -EIO; outb(p+7,0xe7); if(ata_wait(p,0)) return -EIO; }
+    lba+=k; n-=k;
+  }
+  return 0;
+}
+int disk_rw(u32 lba,void*buf,u32 n,int wr){ return ata_rw(0,lba,buf,n,wr); }
+static u32 ata_id(int u){   // 大きさ (セクタ数)。ディスクが無い、CD ドライブなどは 0
+  u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
+  outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16;
+out: outb(0x1f6,0xe0); kfree(b); return n; }
+// 2 台目以降の IDE ディスク (読むだけ)。開くたびに探す
+static int hdb; u32 hdb_secs,hda_secs;
+int hdb_find(void){ hdb_secs=0; for(int u=1;u<4&&!hdb_secs;u++) if((hdb_secs=ata_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
+int hda_find(void){ return (hda_secs=ata_id(0))?0:-ENXIO; } int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
+int hdb_read(u32 lba,void*b,u32 n){ int e=ata_rw(hdb,lba,b,n,0); outb(0x1f6,0xe0); for(int i=0;i<4;i++) inb(0x3f6); return e; }
+void poweroff(void){ outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
+void reboot(void){ for(int i=0;i<100000&&(inb(0x64)&2);i++); outb(0x64,0xfe); struct { u16 l; u64 b; } __attribute__((packed)) z={0,0}; __asm__ volatile("lidt %0; int3"::"m"(z)); for(;;); }

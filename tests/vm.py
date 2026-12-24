@@ -1,0 +1,48 @@
+"""QEMU で起動し、シリアル越しにコマンドを送って結果を受け取る小さな道具"""
+import socket, subprocess, time, re, pathlib, tempfile, shutil, os
+R = pathlib.Path(__file__).resolve().parent.parent
+class VM:
+    def __init__(s, img=None, mem=128, copy=True, extra=()):
+        s.dir = pathlib.Path(tempfile.mkdtemp(prefix="lamella-")); s.img = pathlib.Path(img or R / "build/test.img")
+        if copy: shutil.copy(s.img, s.dir / "t.img"); s.img = s.dir / "t.img"
+        ps = []
+        for _ in range(2):
+            k = socket.socket(); k.bind(("127.0.0.1", 0)); ps.append(k)
+        a, b = [k.getsockname()[1] for k in ps]; [k.close() for k in ps]
+        s.t0 = time.time()
+        s.p = subprocess.Popen([R / "tools/qemu/qemu-system-x86_64.exe", "-m", str(mem), "-drive", f"file={s.img},format=raw,if=ide", "-display", "none", "-no-reboot", "-net", "none", "-d", "cpu_reset", "-D", s.dir / "cpu.log", *extra,
+            "-serial", f"tcp:127.0.0.1:{a},server=on,wait=on", "-monitor", f"tcp:127.0.0.1:{b},server=on,wait=off"], stderr=subprocess.PIPE)
+        s.s, s.m = s.conn(a), s.conn(b); s.out = ""
+    def conn(s, port):
+        for _ in range(100):
+            try: return socket.create_connection(("127.0.0.1", port), 1)
+            except OSError: time.sleep(.05)
+        raise RuntimeError("QEMU に接続できない: " + s.p.stderr.read().decode())
+    def until(s, pat, t=20):
+        end = time.time() + t; s.s.settimeout(.2); start = len(s.out)
+        while time.time() < end:
+            m = re.search(pat, s.out[s.pos:], re.S)
+            if m: r = s.out[s.pos:s.pos + m.start()]; s.pos += m.end(); return r
+            if "KERNEL PANIC" in s.out: time.sleep(.3)
+            try:
+                d = s.s.recv(65536)
+                if not d: break
+                s.out += d.decode("utf8", "replace")
+            except socket.timeout:
+                if "KERNEL PANIC" in s.out: break
+        raise TimeoutError(f"{pat!r} が来ない。直近の出力:\n{s.out[-1800:]}")
+    pos = 0
+    def boot(s, t=25): r = s.until(r"lamella.{0,20}:.{0,30}# (\x1b\[K)?", t); s.boot_time = time.time() - s.t0; return r
+    def send(s, x): s.s.sendall(x.encode() if isinstance(x, str) else x)
+    def run(s, cmd, t=15):
+        s.n = getattr(s, "n", 0) + 1; s.send(f"{cmd}\necho @@{s.n}''=$?@@\n"); r = s.until(rf"@@{s.n}=(\d+)@@", t); s.until(r"# (\x1b\[K)?", 5)
+        r = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", r).replace("\r\n", "\n").replace(" \r", ""); L = r.split("\n")   # " \r" はシェルが行を折り返すときの目印
+        # 先に送った次の行のエコーが、実行中の出力の途中に混ざることがある
+        L = [re.sub(rf"(echo |cho |ho |o | )?@@{s.n}''=\$\?(@@)?", "", x) if x not in cmd.split("\n") and "lamella:" not in x else x for x in L]; echo = cmd.split("\n")
+        while L and echo and L[0].removeprefix("> ") == echo[0]: L.pop(0); echo.pop(0)
+        return "\n".join(x for x in L if "lamella:" not in x and not (x and f"echo @@{s.n}''=$?@@".endswith(x))).strip()
+    def mon(s, c): s.m.sendall((c + "\n").encode()); time.sleep(.3)
+    def shot(s, path): s.mon(f"screendump {str(path)} -f png".replace("\\", "/")); time.sleep(.5)
+    def close(s):
+        if s.p.poll() is None: s.p.kill()
+        s.p.wait(); s.s.close(); s.m.close(); shutil.rmtree(s.dir, ignore_errors=True)

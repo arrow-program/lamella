@@ -1,2 +1,2 @@
-# 起動時に実行されるスクリプト
+# Script that runs at the start
 cat /etc/motd

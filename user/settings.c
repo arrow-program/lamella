@@ -1,12 +1,12 @@
-// 設定画面 (Simple / Advanced) と更新ウィンドウ。更新の進み方は 1 つにまとめ、見せ方だけを変える
+// Settings (Simple / Advanced) and the update window. The progress of an update is handled in one place, only the looks differ
 #include "gui.h"
 #include "upd.h"
 void launch(char**a,const char*dir); void present(struct uev*);   // apps.c
 
-// ---- 更新の状態 ----
+// ---- State of the update ----
 enum { U_NONE, U_NEW, U_SAME, U_DONE, U_FAIL };
 static struct { struct upd u; struct cur k; int st,sg,online; const char*err; } S;
-static struct rect bar; static u32 barbg; static int upct;   // 進みぐあいを描く場所
+static struct rect bar; static u32 barbg; static int upct;   // Where the progress is drawn
 static void uprog(int p,const char*w){ if(p==upct) return; upct=p; char b[40]; snprintf(b,40,"%s  %d%%",w,p); g_fill(&G,bar.x,bar.y,bar.w,bar.h,barbg); g_text(&G,bar.x,bar.y+4,b,-1,T.text); g_round(&G,bar.x,bar.y+30,bar.w,12,6,T.field); if(p>3) g_round(&G,bar.x,bar.y+30,bar.w*p/100,12,6,T.acc); gui_damage(bar.x,bar.y,bar.w,bar.h); }
 static void judge(int found){ S.st=!found?U_NONE:S.u.h.build>S.k.build?U_NEW:U_SAME; if(S.st==U_NEW&&(S.sg=upd_signed(&S.u.h))<0){ upd_close(&S.u); S.st=U_FAIL; S.err="The signature of this update is wrong."; } }
 static void drop(void){ if(S.st==U_NEW||S.st==U_SAME) upd_close(&S.u); }
@@ -20,8 +20,8 @@ static const char*up_title(char*b,int n){
 static void restart(void){ char*q[]={"reboot",NULL}; launch(q,NULL); }
 static void lines(int x,int y,int w,int max,const char*s,u32 c){ while(*s&&max--){ int n=g_fit(s,-1,w,NULL),k=n; if(s[n]) while(k&&s[k]!=' ') k--; if(!k) k=n?n:1; g_text(&G,x,y,s,k,c); s+=k; while(*s==' ') s++; y+=20; } }
 
-// ---- 更新ウィンドウ ----
-static int already(void){   // もう開いていれば、2 枚目は出さない
+// ---- Update window ----
+static int already(void){   // If one is already open, do not open a second
   char b[16]; i64 f=open(GDIR"/updater",0,0); if(f>=0){ i64 n=read(f,b,15); b[n>0?n:0]=0; close(f); int p=atoi(b); if(p>1&&SC(62,p,0,0,0)>=0) return 1; }
   f=open(GDIR"/updater",O_WR|O_CREAT|O_TRUNC,0600); if(f>=0){ snprintf(b,16,"%d",getpid()); write(f,b,strlen(b)); close(f); } return 0; }
 int updater(void){
@@ -37,17 +37,17 @@ int updater(void){
     if(go){ if(go==2) up_net(); else up_install(); e.type=EV_NONE; continue; }
     do gui_wait(&e,-1,-1); while(e.type==EV_MOVE); } }
 
-// ---- 設定: 左にジャンル、右にその中身。部品を描いた順が、そのまま Tab で移る順になる ----
+// ---- Settings: pages on the left, contents on the right. The order of drawing the widgets is also the order of Tab ----
 static int put(const char*f,const char*s){ i64 k=open(f,O_RDWR,0),r=-1; if(k>=0){ r=write(k,s,strlen(s)); close(k); } return r<0?-1:0; }
 static void get(const char*f,char*b,int n){ b[0]=0; i64 k=open(f,0,0); if(k<0) return; i64 r=read(k,b,n-1); b[r>0?r:0]=0; close(k); }
 static const char*word(const char*b,const char*key,char*o,int n){ o[0]=0; const char*p=strstr(b,key); if(!p) return o; p+=strlen(key); while(*p==' ') p++; int i=0; while(*p&&*p!='\n'&&i<n-1) o[i++]=*p++; o[i]=0; return o; }
 enum { SIDE=184, X0=SIDE+16 };
-static struct uev*E; static int fi,nfoc,foc=-1,kb,act,cy,adv,was,sure,again; static char err[64];   // fi: いま描いている部品の番号  foc: 選ばれている番号  kb: キーボードで動かしている
+static struct uev*E; static int fi,nfoc,foc=-1,kb,act,cy,adv,was,sure,again; static char err[64];   // fi: number of the widget being drawn  foc: number of the selected one  kb: used with the keyboard
 static int inside(int x,int y,int w,int h){ return E->x>=x&&E->x<x+w&&E->y>=y&&E->y<y+h; }
-static int focus(int x,int y,int w,int h,int r,u32 under){   // 選ばれていれば枠を描く。1=キーで押された
+static int focus(int x,int y,int w,int h,int r,u32 under){   // Draws a frame if selected. 1=pressed with a key
   int me=fi++; if(E->type==EV_DOWN&&inside(x,y,w,h)) foc=me,kb=0; if(!kb||foc!=me) return 0; g_round(&G,x-4,y-4,w+8,h+8,r+4,T.text); g_round(&G,x-2,y-2,w+4,h+4,r+2,under); return act; }
 static int button(int x,int y,int w,const char*l,int on){ int k=focus(x,y,w,32,R_BTN,T.card); return ui_button(E,x,y,w,32,l,on)||k; }
-static int toggle(int x,int y,int on,u32 under){   // 色だけでなく、つまみの位置と文字でも分かるように
+static int toggle(int x,int y,int on,u32 under){   // The position of the knob and the text show it too, not only the color
   int k=focus(x,y,88,26,13,under); g_text(&G,x+4,y+4,on?"On":"Off",-1,T.text); g_round(&G,x+40,y+1,46,24,12,on?T.pri:T.btn_line); if(!on) g_round(&G,x+42,y+3,42,20,10,T.field); g_round(&G,on?x+66:x+45,y+5,16,16,8,on?T.on:T.btn_line); return k||(E->type==EV_UP&&inside(x,y,88,26)); }
 static int row(int h,const char*t,const char*d,u32 c){ int y=cy; g_round(&G,X0,y,gw-X0-16,h,R_WIN,T.card); g_text(&G,X0+16,y+11,t,-1,T.text); if(d) g_text(&G,X0+16,y+31,d,g_fit(d,-1,gw-X0-48,NULL),c); cy+=h+8; return y; }
 static void value(int y,const char*k,const char*v){ g_text(&G,X0+16,y,k,-1,T.dim); g_text(&G,X0+150,y,v,g_fit(v,-1,gw-X0-182,NULL),T.text); }
@@ -79,7 +79,7 @@ static int p_start(void){
   if(d!=d0||h!=h0){ i64 f=open("/etc/start",O_WR|O_CREAT|O_TRUNC,0644); if(f>=0){ int n=snprintf(b,32,"%s\n%s",d?"desktop":"shell",h?"hold\n":""); write(f,b,n); close(f); } }
   get("/dev/bootlog",m,3000); int us=atoi(word(m,"ready ",w,24)),k=0; char*p=strchr(m,'\n'); for(char*q=p;q&&q[1];q=strchr(q+1,'\n')) if(q[1]=='0') k++;
   snprintf(t,80,"Last start: %d.%02d seconds",us/1000000,us/10000%100); y=row(adv?60+k*21:58,t,adv?NULL:"Esc on the start screen opens the shell.",T.dim); if(!adv) return d!=d0||h!=h0; y+=35;
-  for(;p&&p[1];p=strchr(p+1,'\n')) if(p[1]=='0'){ char*a=p+3; i64 s=atoi(a); int e; a=strchr(a,' ')+1; e=atoi(a); a=strchr(a,' ')+3; int n=0; while(a[n]&&a[n]!='\t') n++; g_text(&G,X0+16,y,a,n,T.dim); snprintf(t,80,"%d.%03d",e/1000000,e/1000%1000); g_text(&G,X0+150,y,t,-1,T.text);   // 大きな段階だけを、いつ動いたかの棒と一緒に
+  for(;p&&p[1];p=strchr(p+1,'\n')) if(p[1]=='0'){ char*a=p+3; i64 s=atoi(a); int e; a=strchr(a,' ')+1; e=atoi(a); a=strchr(a,' ')+3; int n=0; while(a[n]&&a[n]!='\t') n++; g_text(&G,X0+16,y,a,n,T.dim); snprintf(t,80,"%d.%03d",e/1000000,e/1000%1000); g_text(&G,X0+150,y,t,-1,T.text);   // Only the big steps, with a bar for when they ran
     if(s>=0&&us){ int W=gw-X0-32-200,x=MIN(s,us)*W/us; g_round(&G,X0+200+x,y+5,MAX((int)((i64)MIN(e,us-s)*W/us),6),8,3,T.acc); } y+=21; }
   return d!=d0||h!=h0; }
 static int p_store(void){
@@ -99,7 +99,7 @@ static int p_about(void){
   char t[80],m[600],w[24]; u64 s[14]={0}; SC(99,s,0,0,0); get("/proc/meminfo",m,600); int k=atoi(word(m,"\nCached:",w,24)),up=s[0]/60; g_round(&G,X0,cy,gw-X0-16,76,R_WIN,T.card); g_icon(&G,X0+16,cy+22,2,I_LOGO); snprintf(t,80,"Lamella %s",S.k.ver); g_title(&G,X0+62,cy+12,t,T.text); g_text(&G,X0+62,cy+44,"A small system written from scratch.",-1,T.dim); cy+=84;
   int y=row(adv?146:80,"This computer",NULL,0); snprintf(t,80,"%d MB used of %d MB",(int)(((s[4]-s[5])>>10)-k)/1024,(int)(s[4]>>20)); value(y+35,"Memory",t); snprintf(t,80,up<60?"%d minutes":"%d hours %d minutes",up<60?up:up/60,up%60); value(y+56,"Running for",t);
   if(adv){ snprintf(t,80,"%u",S.k.build); value(y+77,"Build",t); value(y+98,"Start state",S.k.state); snprintf(t,80,"%d KB, given back when needed",k); value(y+119,"Files in memory",t); } return 0; }
-// ジャンルの絵。ほかと共通のものは g_icon、足りない分だけここで描く
+// Pictures of the pages. Shared ones come from g_icon, and only the missing ones are drawn here
 static void glyph_(int x,int y,int k){
   if(k>=0){ g_icon(&G,x,y,1,k); return; } u32 a=T.i2,b=T.i1;
   if(k==-1){ g_round(&G,x,y+1,16,11,2,a); g_fill(&G,x+2,y+3,12,7,b); g_fill(&G,x+7,y+12,2,2,a); g_fill(&G,x+4,y+14,8,1,a); }
@@ -109,7 +109,7 @@ static const struct { const char*n; int icon; int(*f)(void); } PG[]={{"Display",
 int settings(int c,char**v){
   int pg=0; for(int i=0;c>1&&i<NPG;i++) if(!strcasecmp(v[1],PG[i].n)) pg=i; if(gui_open("Settings",660,460,I_SET)) return 1; struct uev e={0}; E=&e; char b[128]; get("/home/.desktop",b,128); adv=!!strstr(b,"settings advanced"); was=!!strstr(b,"was 1")||g_theme==1; upd_cur(&S.k); int looked=0;
   for(;;){
-    // 右矢印でページの中へ、左矢印でジャンルへ戻る
+    // Right arrow goes into the page, left arrow back to the list
     if(e.type==EV_CLOSE) return 0; act=0; if(e.type==EV_KEY){ int k=e.code,d=k==9?(e.mods&M_SHIFT?-1:1):k==K_DOWN||k==K_RIGHT?1:k==K_UP||k==K_LEFT?-1:0; if(d&&nfoc){ foc=k==K_RIGHT&&foc<=NPG&&foc>=0&&nfoc>NPG+1?NPG+1:k==K_LEFT&&foc==NPG+1?pg:foc<0?(d>0?pg:nfoc-1):(foc+d+nfoc)%nfoc; kb=1; } if((k=='\r'||k==' ')&&kb) act=1; }
     fi=0; int np=pg,na=adv; g_fill(&G,0,0,gw,gh,T.panel); g_fill(&G,0,0,SIDE,gh,T.card);
     for(int i=0;i<NPG;i++){ int y=12+i*40; int k=focus(8,y,SIDE-16,36,R_BTN,T.card); if(k||(e.type==EV_DOWN&&e.code==1&&inside(8,y,SIDE-16,36))) np=i; if(i==pg){ g_round(&G,8,y,SIDE-16,36,R_BTN,T.btn); g_round(&G,8,y+9,4,18,2,T.pri); } glyph_(22,y+10,PG[i].icon); g_text(&G,48,y+9,PG[i].n,-1,T.text); }

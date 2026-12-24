@@ -1,4 +1,4 @@
-// 名前引き、HTTP、ネットからの更新、net / ping コマンド
+// Name lookup, HTTP, updates from the internet, the net / ping commands
 #include "net.h"
 struct sa { u16 fam; u8 port[2],ip[4],z[8]; }; static struct sa mk(u32 ip,int port){ struct sa a={2,{port>>8,port},{ip>>24,ip>>16,ip>>8,ip},{0}}; return a; }
 #define socket(t,p) SC(41,2,(t)|O_CLOEXEC,p,0)
@@ -14,7 +14,7 @@ int resolve(const char*host,u32*out,int max){
   for(int t=0;t<3&&!k;t++){ if(write(s,q,n)<0) break; u64 end=now_ms()+2000; i64 l; while(now_ms()<end&&(l=read(s,r,sizeof r))>0){ if(l<n||r[0]!=q[0]||r[1]!=q[1]||!(r[2]&0x80)||memcmp(r+12,q+12,n-12)) continue; if(r[3]&15){ close(s); return 0; }
       int cnt=r[6]<<8|r[7],i=n; while(cnt--&&k<max){ while(i<l&&r[i]&&r[i]<192) i+=r[i]+1; if(i>=l) break; i+=r[i]?2:1; if(i+10>l) break; int ty=r[i]<<8|r[i+1],z=r[i+8]<<8|r[i+9]; i+=10; if(i+z>l) break; if(ty==1&&z==4) out[k++]=(u32)r[i]<<24|r[i+1]<<16|r[i+2]<<8|r[i+3]; i+=z; } break; } }
   close(s); return k; }
-static int dial(u32 ip,int port){   // 10 秒で諦める
+static int dial(u32 ip,int port){   // Give up after 10 seconds
   i64 s=socket(1|04000,0); if(s<0) return -1; struct sa a=mk(ip,port); i64 r=SC(42,s,&a,16,0); if(r==-115){ struct { int fd; i16 ev,re; } p={s,4,0}; int e=0,n=4; if(SC(7,&p,1,10000,0)==1&&!sys6(55,s,1,4,(i64)&e,(i64)&n,0)) r=e; } if(r){ close(s); return -1; } SC(72,s,4,0,0); limit(s,20); return s; }
 
 // ---- HTTP ----
@@ -30,24 +30,24 @@ static const char*get1(struct url*u,u64 off,u64 n,int(*sink)(void*,const u8*,u64
   if(code==301||code==302||code==303||code==307||code==308){ if(!(v=field(b,"Location"))) err="bad answer from the server"; else { char*e=v; while(*e&&*e!='\r') e++; *e=0; if(strlen(v)>4500) err="the address is too long"; else if(v[0]=='/'&&v[1]!='/') snprintf(next,4600,"%s://%s:%d%s",u->tls?"https":"http",u->host,u->port,v); else strcpy(next,v); } tls_close(&t); return err; }
   if(code==404) err="the update file is not on the server"; else if(code==416) err="the file on the server is too short"; else if(code!=206&&!(code==200&&!off)) err="the server cannot send this file now"; else if((v=field(b,"Transfer-Encoding"))) err="bad answer from the server"; else if(code==206&&(!(v=field(b,"Content-Range"))||strncmp(v,"bytes ",6)||num(v+6)!=off)) err="bad answer from the server"; else if(!(v=field(b,"Content-Length"))) err="bad answer from the server"; else if(num(v)<n) err="the file on the server is too short";
   for(u64 at=0;!err&&at<n;){ u64 m=MIN(have,n-at); if(m&&sink(ctx,(u8*)body,m)){ err="stopped"; break; } at+=m; if(at>=n) break; i64 r=tls_read(&t,b,sizeof b); if(r<=0){ err="the connection was lost"; break; } body=b; have=r; } tls_close(&t); return err; }
-const char*http_get(const char*url,u64 off,u64 n,int(*sink)(void*,const u8*,u64),void*ctx){ static struct url u; static char at[4600],next[4600]; if(strlen(url)>4500) return "bad address"; strcpy(at,url); int sec=0; for(int i=0;i<8;i++){ if(split(at,&u)||(sec&&!u.tls)) return "bad address"; sec|=u.tls; next[0]=0; const char*e=get1(&u,off,n,sink,ctx,next); if(e||!next[0]) return e; strcpy(at,next); } return "too many redirects"; }   // 暗号化から素の通信へは移らない
+const char*http_get(const char*url,u64 off,u64 n,int(*sink)(void*,const u8*,u64),void*ctx){ static struct url u; static char at[4600],next[4600]; if(strlen(url)>4500) return "bad address"; strcpy(at,url); int sec=0; for(int i=0;i<8;i++){ if(split(at,&u)||(sec&&!u.tls)) return "bad address"; sec|=u.tls; next[0]=0; const char*e=get1(&u,off,n,sink,ctx,next); if(e||!next[0]) return e; strcpy(at,next); } return "too many redirects"; }   // Never go from an encrypted connection to a plain one
 
-// ---- ネットからの更新。/etc/update.conf の url から取り、key で署名を確かめる ----
+// ---- Updates from the internet. Taken from url in /etc/update.conf, signature checked with key ----
 static int conf(char*url,u8 key[32]){ i64 f=open("/etc/update.conf",O_CLOEXEC,0); if(f<0) return -1; char b[1024]={0}; read(f,b,1023); close(f); int got=0; for(char*p=b;*p;){ char*e=p; while(*e&&*e!='\n'&&*e!='\r') e++; int last=!*e; *e=0; if(!strncmp(p,"url ",4)&&strlen(p+4)<512) strcpy(url,p+4),got|=1; if(!strncmp(p,"key ",4)&&strlen(p+4)>=64){ int ok=1; for(int i=0;i<64;i++){ char c=p[4+i]|32; int v=c>='0'&&c<='9'?c-'0':c>='a'&&c<='f'?c-'a'+10:-1; if(v<0) ok=0; key[i/2]=i&1?key[i/2]|v:v<<4; } if(ok) got|=2; } if(last) break; p=e+1; } return got; }
-int upd_signed(const struct uhdr*h){   // 1=本物の署名 0=署名なし -1=おかしな署名
+int upd_signed(const struct uhdr*h){   // 1=genuine signature 0=no signature -1=bad signature
   int any=0; for(int i=0;i<64;i++) any|=h->sig[i]; if(!any) return 0; char url[512]; u8 key[32],m[47]; int c=conf(url,key); if(c<0||!(c&2)) return -1; memcpy(m,"Lamella update",15); struct uhdr t=*h; memset(t.sig,0,64); struct sha s; sha_init(&s); sha_add(&s,&t,512); sha_end(&s,m+15); return ed25519_ok(h->sig,m,47,key)?1:-1; }
 struct mem { u8*p; u64 n; }; static int tomem(void*c,const u8*p,u64 n){ struct mem*m=c; memcpy(m->p+m->n,p,n); m->n+=n; return 0; }
-const char*upd_net_find(struct upd*u){   // 先頭の 512 バイトだけ取って、版と署名を見る
+const char*upd_net_find(struct upd*u){   // Take only the first 512 bytes and look at the version and the signature
   memset(u,0,sizeof*u); u->fd=-1; char url[512]; u8 key[32]; if(conf(url,key)!=3) return "updates from the internet are not set up (/etc/update.conf)"; if(net_wait(8)) return "there is no network"; struct mem m={(u8*)&u->h,0}; const char*e=NULL; for(int i=0;i<2;i++){ m.n=0; if(!(e=http_get(url,0,512,tomem,&m))) break; } if(e) return e;
   if(memcmp(u->h.magic,"LAMUPD1",8)||!u->h.ksecs||!u->h.isecs) return "the file on the server is not an update"; if(upd_signed(&u->h)!=1) return "the update is not signed with the right key"; u->h.ver[15]=0; u->h.note[255]=0; u->size=512*(1+(u64)u->h.ksecs+u->h.isecs); if(u->size>16*1024*1024) return "the file is too large"; u->net=1; strcpy(u->from,"the internet"); return NULL; }
 struct dl { int fd; u64 at,size; void(*cb)(int,const char*); }; static int tofile(void*c,const u8*p,u64 n){ struct dl*d=c; if(pwrite(d->fd,p,n,d->at)!=(i64)n) return -1; d->at+=n; d->cb(d->at*100/d->size,"Downloading"); return 0; }
 #define DLF "/tmp/.update"
-const char*upd_net_load(struct upd*u,void(*cb)(int,const char*)){   // 全部を /tmp に取る。途中で切れたら続きから
+const char*upd_net_load(struct upd*u,void(*cb)(int,const char*)){   // Take all of it to /tmp. If cut off, go on from there
   char url[512]; u8 key[32]; if(conf(url,key)!=3) return "updates from the internet are not set up (/etc/update.conf)"; u64 s[14]={0}; SC(99,s,0,0,0); if(s[5]<u->size+4*1024*1024) return "there is not enough memory"; unlink(DLF); i64 f=open(DLF,O_RDWR|O_CREAT|0200|O_CLOEXEC,0600); if(f<0) return "cannot write to /tmp"; struct dl d={f,0,u->size,cb}; const char*e="the connection was lost";
   for(int bad=0;d.at<d.size&&bad<5;){ u64 was=d.at; e=http_get(url,d.at,d.size-d.at,tofile,&d); if(!e) break; if(!strcmp(e,"stopped")){ e="cannot write to /tmp"; break; } bad=d.at>was?0:bad+1; u64 t[2]={1+bad,0}; SC(35,t,0,0,0); }
-  struct uhdr h=u->h; struct upd n; if(!e){ if(upd_find(&n,DLF)) e="the update file is damaged"; else if(memcmp(n.h.sha,h.sha,32)||memcmp(n.h.sig,h.sig,64)||n.size!=u->size){ upd_close(&n); e="the update file changed while downloading. Try again"; } } close(f); unlink(DLF); if(e) return e; strcpy(n.from,u->from); *u=n; return NULL; }   // 開いたままなので、消しても中身は使える
+  struct uhdr h=u->h; struct upd n; if(!e){ if(upd_find(&n,DLF)) e="the update file is damaged"; else if(memcmp(n.h.sha,h.sha,32)||memcmp(n.h.sig,h.sig,64)||n.size!=u->size){ upd_close(&n); e="the update file changed while downloading. Try again"; } } close(f); unlink(DLF); if(e) return e; strcpy(n.from,u->from); *u=n; return NULL; }   // It stays open, so the contents can be used even after deleting it
 
-// ---- コマンド ----
+// ---- Commands ----
 int net_main(int c,char**v){
   char b[400]; if(c>1){ char s[96]; int l=0; for(int i=1;i<c;i++) l+=snprintf(s+l,96-l,"%s ",v[i]); if(strcmp(v[1],"off")&&strcmp(v[1],"dhcp")&&(strcmp(v[1],"static")||c!=6)){ eprintf("usage: net                                      show the network\n       net dhcp                                 get an address automatically\n       net static ADDRESS MASK GATEWAY DNS      set the address by hand\n       net off                                  turn the network off\n"); return 1; }
     i64 f=open("/dev/net",O_WR,0),r=f<0?f:write(f,s,strlen(s)); if(f>=0) close(f); if(r<0){ eprintf("net: %s\n",r==-19?"no supported network card (e1000 or virtio-net)":r==-22?"write the addresses like 192.168.1.20 255.255.255.0 192.168.1.1 192.168.1.1":errstr(r)); return 1; } if(!strcmp(v[1],"off")) return 0; if(net_wait(10)) eprintf("net: no answer from the network yet\n"); }

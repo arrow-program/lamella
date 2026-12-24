@@ -2,7 +2,7 @@
 char **environ; void __main(void){}
 __asm__(".globl _ustart\n_ustart:\n xor %ebp,%ebp\n mov %rsp,%rcx\n and $-16,%rsp\n sub $32,%rsp\n call cstart\n");
 void cstart(u64*s){ int c=s[0]; char**v=(char**)(s+1); environ=v+c+1; exit(main(c,v)); }
-// 命令を 1 つずつまねる環境では rep の繰り返し回数がそのまま時間になるので、8 バイト単位で進める
+// Where every instruction is imitated, each repeat of rep costs time, so move 8 bytes at a time
 void *memset(void*d,int c,u64 n){ void*r=d; u64 q=n>>3; n&=7; __asm__ volatile("rep stosq":"+D"(d),"+c"(q):"a"((u8)c*0x0101010101010101ULL):"memory"); __asm__ volatile("rep stosb":"+D"(d),"+c"(n):"a"(c):"memory"); return r; }
 void *memcpy(void*d,const void*s,u64 n){ void*r=d; u64 q=n>>3; n&=7; __asm__ volatile("rep movsq":"+D"(d),"+S"(s),"+c"(q)::"memory"); __asm__ volatile("rep movsb":"+D"(d),"+S"(s),"+c"(n)::"memory"); return r; }
 void *memmove(void*d,const void*s,u64 n){ u8*a=d; const u8*b=s; if(a+8<=b||a==b||a>=b+n) return memcpy(d,s,n); if(a<b){ while(n--) *a++=*b++; return d; } while(n--) a[n]=b[n]; return d; }
@@ -19,7 +19,7 @@ char *strstr(const char*h,const char*n){ u64 l=strlen(n); for(;;h++){ if(!strncm
 char *strdup(const char*s){ u64 n=strlen(s)+1; return memcpy(malloc(n),s,n); }
 i64 atoi(const char*s){ i64 v=0; int n=0; while(*s==' ') s++; if(*s=='-') n=1,s++; else if(*s=='+') s++; while(*s>='0'&&*s<='9') v=v*10+*s++-'0'; return n?-v:v; }
 
-// malloc: 2 のべき乗サイズの空きリスト。128KB 超は mmap に任せ、free ですぐ OS に返す
+// malloc: free lists for sizes that are powers of 2. Above 128KB it is left to mmap, and free gives it back to the OS at once
 static void*fl[32]; static char*hp,*he; static int hlock;
 static void lk(void){ while(__sync_lock_test_and_set(&hlock,1)) SC(24,0,0,0,0); }
 void *malloc(u64 n){
@@ -31,10 +31,10 @@ void *malloc(u64 n){
 void free(void*v){ if(!v) return; u64*p=(u64*)v-2; if(p[0]>=4096){ SC(11,p,p[0],0,0); return; } lk(); int k=p[0]; p[2]=(u64)fl[k]; fl[k]=p; __sync_lock_release(&hlock); }
 void *realloc(void*v,u64 n){ if(!v) return malloc(n); u64*p=(u64*)v-2,cap=p[0]>=4096?p[0]-16:(1ULL<<p[0])-16; if(n<=cap){ p[1]=n; return v; } void*q=malloc(n); if(q){ memcpy(q,v,p[1]); free(v); } return q; }
 
-// printf: Windows 互換層からも使うので 32/64bit 指定と浮動小数も扱う
+// printf: also used by the Windows layer, so it handles 32/64-bit sizes and floating point
 static void num(void(*put)(void*,char),void*c,int*n,const char*s,int l,int w,int left,int zero,const char*pre){
   int p=strlen(pre),t=l+p; if(!left&&!zero) while(t<w) put(c,' '),t++,++*n; for(const char*q=pre;*q;q++) put(c,*q),++*n; if(!left&&zero) while(t<w) put(c,'0'),t++,++*n; for(int i=0;i<l;i++) put(c,s[i]),++*n; while(t<w) put(c,' '),t++,++*n; }
-static int fdigits(double v,int prec,char*b){ // 固定小数点表記 (v>=0)
+static int fdigits(double v,int prec,char*b){ // Fixed point notation (v>=0)
   int n=0; double r=0.5; for(int i=0;i<prec;i++) r/=10; v+=r; double e=1; int d=1; while(v/e>=10&&d<310) e*=10,d++;
   for(;d>0;d--){ int x=(int)(v/e); if(x>9) x=9; if(x<0) x=0; b[n++]='0'+x; v-=x*e; e/=10; } if(prec) b[n++]='.'; for(int i=0;i<prec;i++){ v*=10; int x=(int)v; if(x>9) x=9; b[n++]='0'+x; v-=x; } return n; }
 int vfmt(void(*put)(void*,char),void*c,const char*f,va_list ap){
@@ -98,5 +98,5 @@ int glob_match(const char*p,const char*s){
     if(*p=='\\'&&p[1]) p++; if(*p!=*s++) return 0; }
   return !*s;
 }
-void sort_ptrs(char**a,int n,int(*c)(const char*,const char*)){ // 安定なマージソート
+void sort_ptrs(char**a,int n,int(*c)(const char*,const char*)){ // Stable merge sort
   if(n<2) return; int m=n/2; sort_ptrs(a,m,c); sort_ptrs(a+m,n-m,c); char**t=malloc(n*8); int i=0,j=m,k=0; while(i<m&&j<n) t[k++]=c(a[j],a[i])<0?a[j++]:a[i++]; while(i<m) t[k++]=a[i++]; while(j<n) t[k++]=a[j++]; memcpy(a,t,n*8); free(t); }

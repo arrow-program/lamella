@@ -1,4 +1,4 @@
-// Linux x86-64 と同じ番号・同じ意味のシステムコール
+// System calls with the same numbers and meaning as Linux x86-64
 #include "k.h"
 #define FD(n) struct file*f=getf(n); if(!f) return -EBADF
 #define PATH(var,u) char*var=pathbuf(); { i64 e_=str_from_user(var,u,4096); if(e_<0){ kfree(var); return e_; } }
@@ -31,7 +31,7 @@ static i64 renameat(i64 f1,u64 u1,i64 f2,u64 u2){
   PATH(p,u1); PATH(q,u2); struct inode*d,*a=NULL,*b=NULL,*i=NULL,*o=NULL; char l1[256],l2[256]; int r=dirfd(f1,p,&d); if(!r) r=nameip(d,p,&a,l1); if(!r) r=dirfd(f2,q,&d); if(!r) r=nameip(d,q,&b,l2); kfree(p); kfree(q);
   if(!r&&(a->proc||b->proc)) r=-EACCES; if(!r&&!(i=dir_find(a,l1))) r=-ENOENT;
   if(!r&&i->type==T_DIR) for(struct inode*x=b;;x=x->parent){ if(x==i){ r=-EINVAL; break; } if(x==root||!x->parent) break; }
-  if(!r&&(o=dir_find(b,l2))&&o==i) goto out; if(!r) r=fs_move(i,b->vol);   // 先に確かめる。失敗しても元のまま残る
+  if(!r&&(o=dir_find(b,l2))&&o==i) goto out; if(!r) r=fs_move(i,b->vol);   // Check first. On failure nothing is changed
   if(!r&&o){ if(o->type==T_DIR&&i->type!=T_DIR) r=-EISDIR; else if(o->type!=T_DIR&&i->type==T_DIR) r=-ENOTDIR; else if(o->type==T_DIR&&o->kids) r=-ENOTEMPTY; else dir_del(b,l2); }
   if(!r){ dir_del(a,l1); r=dir_add(b,l2,i); }
 out: iput(a); iput(b); iput(i); iput(o); return r;
@@ -41,7 +41,7 @@ static i64 linkat(i64 f1,u64 u1,i64 f2,u64 u2){
   if(!r&&i->type==T_DIR) r=-EPERM; if(!r&&b->proc) r=-EACCES; if(!r&&(o=dir_find(b,l))){ iput(o); r=-EEXIST; } if(!r) r=fs_move(i,b->vol); if(!r) r=dir_add(b,l,i); iput(i); iput(b); return r;
 }
 static i64 readlinkat(i64 fd,u64 up,u64 u,u64 n){ PATH(p,up); struct inode*d,*i; int r=dirfd(fd,p,&d); if(!r) r=namei(d,p,0,&i); kfree(p); if(r) return r; if(i->type!=T_LNK){ iput(i); return -EINVAL; } n=MIN(n,strlen(i->link)); r=copy_to_user(u,i->link,n); iput(i); return r?r:(i64)n; }
-static i64 with(i64 fd,u64 up,int op,u64 a,int nofollow){ // 0=access 1=chmod 2=utime 3=truncate 4=chdir 5=存在確認
+static i64 with(i64 fd,u64 up,int op,u64 a,int nofollow){ // 0=access 1=chmod 2=utime 3=truncate 4=chdir 5=does it exist
   PATH(p,up); struct inode*d,*i; int r=dirfd(fd,p,&d); if(!r) r=namei(d,p,!nofollow,&i); kfree(p); if(r) return r;
   switch(op){ case 0: if((a&1)&&i->type==T_REG&&!(i->mode&0111)) r=-EACCES; break; case 1: i->mode=(i->mode&~07777)|(a&07777); i->attr=1; fs_touch(i); break;
   case 2: i->mtime=a; fs_touch(i); break; case 3: if(i->type!=T_REG||i->proc) r=-EINVAL; else r=inode_trunc(i,a); break;
@@ -55,13 +55,13 @@ static i64 utimens(i64 fd,u64 up,u64 ts,int fl){
 static i64 dupfd(struct file*f,u64 min,int ce){ for(u64 i=min;i<NFD;i++) if(!current->files->fd[i]){ current->files->fd[i]=f; current->files->cloexec[i]=ce; f->refs++; return i; } return min>=NFD?-EINVAL:-EMFILE; }
 static i64 dup3(u64 a,u64 b,int fl){ FD(a); if(b>=NFD) return -EBADF; if(a==b) return -EINVAL; struct file*o=current->files->fd[b]; f->refs++; current->files->fd[b]=f; current->files->cloexec[b]=!!(fl&02000000); if(o) file_put(o); return b; }
 static i64 closefd(u64 n){ FD(n); current->files->fd[n]=NULL; file_put(f); return 0; }
-// ブロック中に別スレッドが close しても安全なように参照を持って呼ぶ
+// Hold a reference during the call, so that it is safe even if another thread closes the file while we wait
 static i64 rw(u64 n,u64 u,u64 len,i64 off,int w){ FD(n); f->refs++; i64 r=w?file_write(f,u,len,off):file_read(f,u,len,off); file_put(f); return r; }
 static i64 rwv(u64 n,u64 iov,u64 cnt,i64 off,int w){ i64 t=0; if(cnt>1024) return -EINVAL; for(u64 k=0;k<cnt;k++){ u64 v[2]; if(copy_from_user(v,iov+k*16,16)) return -EFAULT; if(!v[1]) continue; i64 r=rw(n,v[0],v[1],off<0?off:off+t,w); if(r<0) return t?t:r; t+=r; if((u64)r<v[1]) break; } return t; }
 static i64 seek(u64 n,i64 o,int wh){ FD(n); if(f->pipe||f->tty||f->sk||(f->ino->dev==DEV_TTY||f->ino->dev==DEV_CONS)) return -ESPIPE; i64 b=wh==0?0:wh==1?(i64)f->pos:wh==2?(i64)f->ino->size:-1; if(b<0||wh>2||b+o<0) return -EINVAL; return f->pos=b+o; }
 static i64 sendfile(u64 o,u64 i,u64 uoff,u64 n){
   struct file*in=getf(i),*out=getf(o); if(!in||!out) return -EBADF; if(!in->ino||in->ino->type!=T_REG||in->text) return -EINVAL; u64 pos=in->pos,t=0; if(uoff&&copy_from_user(&pos,uoff,8)) return -EFAULT;
-  if(out->pipe||out->ino->type!=T_REG) return -EINVAL; u8*b=kmalloc(4096);   // それ以外は呼び出し側が read/write に切り替える
+  if(out->pipe||out->ino->type!=T_REG) return -EINVAL; u8*b=kmalloc(4096);   // Otherwise the caller switches to read/write
   while(t<n){ i64 r=inode_read(in->ino,b,pos,MIN(n-t,4096)); if(r<=0) break; i64 w=inode_write(out->ino,b,out->pos,r); if(w<0){ kfree(b); return t?(i64)t:w; } out->pos+=w; pos+=w; t+=w; }
   kfree(b); if(uoff) copy_to_user(uoff,&pos,8); else in->pos=pos; return t;
 }
@@ -129,7 +129,7 @@ static i64 statx_(i64 fd,u64 up,int fl,u64 u){
 #define A4 r->r8
 #define A5 r->r9
 #define AT (-100)
-// ソケット。引数の並びは Linux と同じ
+// Sockets. Same order of arguments as Linux
 static i64 sock_call(struct regs*r){
   FD(A0); struct sock*s=f->sk; if(!s) return -ENOTSOCK; f->refs++; int nb=!!(f->flags&04000); i64 e; struct msg m; memset(&m,0,sizeof m);
   switch(r->rax){ case 42: e=sock_connect(s,A1,A2,nb); break;

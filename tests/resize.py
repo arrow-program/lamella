@@ -1,8 +1,8 @@
-"""ウィンドウの大きさへの追従: QEMU virtio-gpu (VNC の画面サイズ変更要求) と、VirtualBox の本物のウィンドウ (--gui)"""
+"""Following the size of the window: QEMU virtio-gpu (resize requests over VNC) and a real VirtualBox window (--gui)"""
 import re, socket, struct, sys, time
 from vm import VM, R
 class Vnc:
-    """画面サイズの変更要求だけを送る最小の VNC クライアント"""
+    """A minimal VNC client that only sends requests to resize the screen"""
     def __init__(s, port):
         c = s.c = socket.create_connection(("127.0.0.1", port), 5); c.settimeout(5)
         c.recv(12); c.sendall(b"RFB 003.008\n"); n = c.recv(1)[0]; c.recv(n); c.sendall(b"\1"); c.recv(4); c.sendall(b"\1"); time.sleep(.3); c.recv(4096)
@@ -19,7 +19,7 @@ class Vnc:
 def port():
     k = socket.socket(); k.bind(("127.0.0.1", 0)); p = k.getsockname()[1]; k.close(); return p
 def screen(v, name):
-    """画面の画像を自作フォントと照合して文字に戻す"""
+    """Turns a picture of the screen back into text by comparing it with our own font"""
     from PIL import Image
     F = [[int(x, 0) for x in g.split(",")] for g in re.findall(r"\{((?:\w+,){4}\w+)\}", (R / "kernel/font.h").read_text(encoding="utf8"))]; T = {}
     for i, g in enumerate(F):
@@ -37,36 +37,36 @@ def screen(v, name):
     return out
 def reflow():
     p = port(); v = VM(R / "build/lamella.img", 64, extra=("-nodefaults", "-vga", "none", "-device", "virtio-gpu-pci", "-vnc", f"127.0.0.1:{p - 5900}")); o = []
-    def ok(n, a, b): o.append(("ok   " if a == b else "NG   ") + n + ("" if a == b else f"\n   期待: {b}\n   実際: {a}"))
+    def ok(n, a, b): o.append(("ok   " if a == b else "NG   ") + n + ("" if a == b else f"\n   expected: {b}\n   got: {a}"))
     def wrap(L, w): return [l[i:i + w] for l in L for i in range(0, max(len(l), 1), w)]
     def end(L): L = list(L); L[-1] = L[-1].rstrip("_").rstrip(); return L
     try:
         v.boot(40); c = Vnc(p); c.size(800, 600)
         A = "".join(chr(48 + i % 75) for i in range(230)).replace("_", "-"); B = "short line"; D = "".join(chr(97 + i % 26) for i in range(100))
         v.run("cat > /tmp/t <<'E'\n" + "\n".join((A, B, D, "", "last")) + "\nE"); v.send("clear; cat /tmp/t\n"); time.sleep(.6); P = "lamella:~#"; S = [A, B, D, "", "last", P]
-        ok("100 桁の表示", end(screen(v, "rf0")), wrap(S, 100))
+        ok("show 100 columns", end(screen(v, "rf0")), wrap(S, 100))
         for w, h in ((480, 600), (328, 600), (1200, 600), (800, 600)):
-            c.size(w, h); ok(f"{w // 8} 桁で折り返す", end(screen(v, f"rf-{w}")), wrap(S, w // 8))
-        c.size(480, 96); G = wrap(S, 60); ok("6 行まで縮める", end(screen(v, "rf-low")), G[-12:]) # 最小の高さは 200 (12 行)
-        c.size(800, 600); ok("高さを戻すと上の行も戻る", end(screen(v, "rf1")), wrap(S, 100))
-        # 流れた行の履歴
+            c.size(w, h); ok(f"{w // 8} columns, wrapped", end(screen(v, f"rf-{w}")), wrap(S, w // 8))
+        c.size(480, 96); G = wrap(S, 60); ok("shrink to 6 rows", end(screen(v, "rf-low")), G[-12:]) # the smallest height is 200 (12 rows)
+        c.size(800, 600); ok("rows above come back when the height does", end(screen(v, "rf1")), wrap(S, 100))
+        # history of rows that moved off
         v.send("clear; seq 1 400\n"); time.sleep(1); N = [str(i) for i in range(1, 401)] + [P]
-        c.size(800, 320); ok("流した後に縮める", end(screen(v, "rf2")), N[-20:]); c.size(800, 1000); ok("広げると流れた行が見える", end(screen(v, "rf3")), N[-62:])
-        # 長い行の編集: 折り返した状態で左へ戻って直す
-        c.size(480, 600); v.send("clear\n"); time.sleep(.3); v.send("echo " + D); time.sleep(.5); ok("入力中の折り返し", end(screen(v, "rf4")), wrap([P + " echo " + D], 60))
+        c.size(800, 320); ok("shrink after scrolling", end(screen(v, "rf2")), N[-20:]); c.size(800, 1000); ok("widening shows rows that moved off", end(screen(v, "rf3")), N[-62:])
+        # editing a long line: go back to the left while it is wrapped and fix it
+        c.size(480, 600); v.send("clear\n"); time.sleep(.3); v.send("echo " + D); time.sleep(.5); ok("wrapping while typing", end(screen(v, "rf4")), wrap([P + " echo " + D], 60))
         c.size(328, 600); time.sleep(.3); v.send("\x01\x1b[C\x1b[C\x1b[C\x1b[C\x1b[C" + "XYZ"); time.sleep(.6); t = [x.replace("_", "") for x in screen(v, "rf5")]
-        ok("狭めてから行の途中を編集", "".join(t).replace("Xa", "X"), (P + " echo XYZ" + D).replace("Xa", "X")); v.send("\n"); time.sleep(.4); ok("編集した行の実行結果", "".join(end(screen(v, "rf6"))[-4:-1]), "XYZ" + D)
-        v.send("\x15edit /tmp/t\n"); time.sleep(.6); c.size(1200, 400); s = screen(v, "rf7"); ok("edit が大きさに追従", (s[0], s[5], s[22]), (A[:150], "~", "~")); v.send("\x11"); time.sleep(.3)
-        # (edit の下の情報行は白黒反転なので読まない)
-        # 出力の最中に大きさを何度も変えても、文字も動作も壊れない
+        ok("make it narrower and edit the middle of the line", "".join(t).replace("Xa", "X"), (P + " echo XYZ" + D).replace("Xa", "X")); v.send("\n"); time.sleep(.4); ok("result of the edited line", "".join(end(screen(v, "rf6"))[-4:-1]), "XYZ" + D)
+        v.send("\x15edit /tmp/t\n"); time.sleep(.6); c.size(1200, 400); s = screen(v, "rf7"); ok("edit follows the size", (s[0], s[5], s[22]), (A[:150], "~", "~")); v.send("\x11"); time.sleep(.3)
+        # (the bottom line of edit is inverted, so it is not read)
+        # text and behavior survive many size changes during output
         import random; g = random.Random(1); m0 = v.run("free | tail -n 1").split("\n")[-1].split()[2]; v.send("clear; seq 1 2000 | busybox awk '{printf \"%s:\", $1; for(i=0;i<$1%200;i++) printf \"%d\", i%10; print \"\"}'\n")
         for _ in range(40):
             w, h = g.randrange(40, 200) * 8, g.randrange(200, 1000); c.c.sendall(struct.pack(">BBHHBB", 251, 0, w, h, 1, 0) + struct.pack(">IHHHHI", 0, 0, 0, w, h, 0)); time.sleep(.12)
         v.until(r"\n2000:\r\n", 30); time.sleep(.3); c.size(480, 600); c.size(1600, 600); X = [f"{i}:" + "".join(str(j % 10) for j in range(i % 200)) for i in range(1900, 2001)] + [P]
-        ok("出力中に 40 回変える", end(screen(v, "rf8")), wrap(X, 200)[-37:]); o.append(f"     メモリ {m0} -> " + v.run("free | tail -n 1").split()[2])
-    except Exception as e: o.append("NG 例外 " + repr(e)[-600:])
+        ok("40 changes during output", end(screen(v, "rf8")), wrap(X, 200)[-37:]); o.append(f"     memory {m0} -> " + v.run("free | tail -n 1").split()[2])
+    except Exception as e: o.append("NG exception " + repr(e)[-600:])
     finally: v.close()
-    return "== 折り返し\n   " + "\n   ".join(o)
+    return "== Wrapping\n   " + "\n   ".join(o)
 def qemu(dev):
     p = port()
     v = VM(R / "build/lamella.img", 64, extra=("-nodefaults", "-vga", "none", "-device", dev, "-vnc", f"127.0.0.1:{p - 5900}")); o = []
@@ -79,7 +79,7 @@ def qemu(dev):
     finally: v.close()
     return f"== {dev}\n   " + "\n   ".join(o)
 def gui(pos):
-    # 窓を外から動かすのは Windows に拒否されるので、「前回の窓の大きさ」を指定して開き、VirtualBox の画面側から届く本物の通知を確かめる
+    # Windows does not let us move the window from outside, so open it with a chosen last window size and check the real notice from VirtualBox
     from vbox import Box, vb
     o = []
     class G(Box):
@@ -92,7 +92,7 @@ def gui(pos):
         log = vb("showvminfo", v.name, "--log", 0, ok=False); o += [l[:140] for l in log.split("\n") if "SetVideoModeHint" in l]
     except Exception as e: o.append("NG " + repr(e)[-500:])
     finally: v.close()
-    return f"== VirtualBox の窓 {pos}\n   " + "\n   ".join(o)
+    return f"== VirtualBox window {pos}\n   " + "\n   ".join(o)
 if __name__ == "__main__":
     import concurrent.futures as cf
     with cf.ThreadPoolExecutor(4) as ex:

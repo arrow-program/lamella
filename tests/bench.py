@@ -1,4 +1,4 @@
-"""メモリコピーの速さ (実時間)"""
+"""Speed of copying memory (real time)"""
 import re
 from vm import VM
 v = VM()

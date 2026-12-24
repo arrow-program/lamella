@@ -1,4 +1,4 @@
-// 例外・割り込み・タイマー・時計・起動
+// Exceptions, interrupts, timer, clock, start
 #include "k.h"
 extern struct regs*fault; extern u64 isr_table[48]; extern char copy_user_insn[],copy_user_fail[]; i64 syscall(struct regs*);
 static u64 gdt[7]={0,0x00af9a000000ffffULL,0x00cf92000000ffffULL,0x00cff2000000ffffULL,0x00affa000000ffffULL,0,0};
@@ -19,7 +19,7 @@ void trap_init(void){
 static u64 tsc0,khz=1000000,wall0; static int cal;
 static u8 cmos(int r){ outb(0x70,r); return inb(0x71); }
 void time_init(void){
-  // PIT チャネル 2 で 50ms 測って TSC の速さを求める
+  // Measures 50ms with PIT channel 2 to find the speed of the TSC
   outb(0x61,(inb(0x61)&~2)|1); outb(0x43,0xb0); u32 n=1193182/20; outb(0x42,n); outb(0x42,n>>8); u64 a=rdtsc(); while(!(inb(0x61)&0x20)); u64 b=rdtsc(); khz=(b-a)/50; if(!khz) khz=1; tsc0=b; cal=1;
   while(cmos(10)&0x80); int s=cmos(0),m=cmos(2),h=cmos(4),d=cmos(7),mo=cmos(8),y=cmos(9);
 #define BCD(x) x=(x&15)+(x>>4)*10
@@ -39,7 +39,7 @@ static void timer(struct regs*r){
 void trap(struct regs*r){
   int u=r->cs&3;
   if(r->vec>=32){
-    if(boot_irq){ if(r->vec>=40) outb(0xa0,0x20); outb(0x20,0x20); if(r->vec==32){ ticks++; boot_tick(r); } return; }   // まだプロセスがない
+    if(boot_irq){ if(r->vec>=40) outb(0xa0,0x20); outb(0x20,0x20); if(r->vec==32){ ticks++; boot_tick(r); } return; }   // No processes yet
     int irq=r->vec-32; if(irq==0) timer(r); else if(irq==1||irq==12) rand_mix(irq),kbd_irq(); else if(irq==4) serial_irq(); if(irq>=8) outb(0xa0,0x20); outb(0x20,0x20);
     if(!u) return; if(irq==0){ fs_tick(0); schedule(); } sig_deliver(r,0); return;
   }
@@ -58,11 +58,11 @@ void trap(struct regs*r){
 void syscall_trap(struct regs*r){ r->rax=syscall(r); sig_deliver(r,1); }
 
 void kmain(void){
-  // 起動中は、見張りのためにタイマーの割り込みだけを受ける (boot_irq。start_init で終わり)
+  // During the start, take only timer interrupts, for the watchdog (boot_irq. Ends at start_init)
   boot_early("K1 Memory"); trap_init(); outb(0x21,0xfe); boot_irq=1; __asm__ volatile("sti"); mm_init(); u64 m=rdtsc(); boot_early("K2 Display"); con_init(); splash_start(m); step(1,"K3 Clock"); sched_init(); time_init(); step_note("%lu MHz",(tsc_khz()+500)/1000);
   kprintf("\x1b[1;36mLamella\x1b[0m %s (x86_64)  memory: %lu MB free\n",VERSION,free_pages_count/256);
   step(1,"K4 Disk"); int disk=fs_boot_disk(); if(disk) boot_mark_on(); if(hda_secs) step_note("%u MB, %s",hda_secs/2048,disk_dma()?"DMA":"PIO"); else step_note("no IDE disk"); step(1,"K5 System files"); fs_init(); step_note("%d files",fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0)); fs_built();
-  if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // これからは必要な分だけディスクから読むので、起動用に読んだ分は返す
+  if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // From now on only what is needed is read from the disk, so give back what was loaded for the start
   step(1,"K6 Your files"); fs_mount(); rand_mix(wall_ns()); { u64 t=0,f=fs_free(&t); if(t) step_note("%lu of %lu MB free",f/256,t/256); else step_note("not saved"); } step(1,"K7 Network card"); net_init(); step_note("%s",nic_name); if(nic_pci!=~0u) step_bg("K8 Network address");
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();

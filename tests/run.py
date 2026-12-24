@@ -1,4 +1,4 @@
-"""自動テスト: python tests/run.py   グループごとに VM を並列で起動する"""
+"""Automatic tests: python tests/run.py   Starts one VM for each group, in parallel"""
 import sys, re, time, concurrent.futures as cf
 from vm import VM
 B = "/linux/busybox"
@@ -43,13 +43,13 @@ def group(n):
             try: got = v.run(c, 12)
             except TimeoutError as e: o.append(f"NG   {c}\n     {e}"); bad += 1; break
             ok = True if want is None else (want.search(got) is not None if hasattr(want, "search") else got == want.strip())
-            bad += not ok; o.append(f"{'ok  ' if ok else 'NG  '} {c[:100]}" + ("" if ok and want is not None else f"\n     結果: {got[:900]!r}"))
-    except Exception as e: o.append(f"NG   起動: {e}"); bad += 1
+            bad += not ok; o.append(f"{'ok  ' if ok else 'NG  '} {c[:100]}" + ("" if ok and want is not None else f"\n     got: {got[:900]!r}"))
+    except Exception as e: o.append(f"NG   start: {e}"); bad += 1
     finally: v.close()
     return n, bad, o
 if __name__ == "__main__":
     names = [a for a in sys.argv[1:]] or list(G); tot = 0
-    with cf.ThreadPoolExecutor(2) as ex:   # PC の負荷を抑える
+    with cf.ThreadPoolExecutor(2) as ex:   # keep the load on the PC low
         for n, bad, o in ex.map(group, names):
-            print(f"== {n}: {len(o)-bad}/{len(G[n])} 成功"); tot += bad; print("\n".join(x for x in o if x.startswith("NG") or "結果" in x or "-v" in sys.argv))
+            print(f"== {n}: {len(o)-bad}/{len(G[n])} passed"); tot += bad; print("\n".join(x for x in o if x.startswith("NG") or "results" in x or "-v" in sys.argv))
     sys.exit(bool(tot))

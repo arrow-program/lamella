@@ -1,4 +1,4 @@
-// Lamella シェル: パイプ, リダイレクト, && || ; &, if/while/until/for/case, 関数, ( ) { }, $(...), $((...)), ${v:-x}, glob, 履歴, 補完
+// The Lamella shell: pipes, redirects, && || ; &, if/while/until/for/case, functions, ( ) { }, $(...), $((...)), ${v:-x}, glob, history, completion
 #include "ulib.h"
 struct var { char*n,*v; int ex; struct var*next; }; static struct var*vars;
 struct node; struct fn { char*n; struct node*b; struct fn*next; }; static struct fn*fns;
@@ -9,14 +9,14 @@ static void setv(const char*n,const char*x,int ex){ for(struct var*v=vars;v;v=v-
 static void unsetv(const char*n){ for(struct var**p=&vars;*p;p=&(*p)->next) if(!strcmp((*p)->n,n)){ *p=(*p)->next; return; } }
 static char**mkenv(void){ int n=0; for(struct var*v=vars;v;v=v->next) n+=v->ex; char**e=malloc((n+1)*8); n=0; for(struct var*v=vars;v;v=v->next) if(v->ex){ char*s=malloc(strlen(v->n)+strlen(v->v)+2); strcpy(s,v->n); strcpy(s+strlen(s),"="); strcpy(s+strlen(s),v->v); e[n++]=s; } e[n]=NULL; return e; }
 
-// ---- 文字列バッファ ----
+// ---- String buffer ----
 struct buf { char*b; int n,cap; }; static void bp(struct buf*b,char c){ if(b->n+2>b->cap) b->b=realloc(b->b,b->cap=b->cap?b->cap*2:64); b->b[b->n++]=c; b->b[b->n]=0; } static void bs(struct buf*b,const char*s){ while(*s) bp(b,*s++); }
-// ---- 字句解析: 単語は引用符を残したまま切り出し、展開は実行時に行う ----
+// ---- Lexer: words are cut out with their quotes, and expanded when they run ----
 enum { WORD=1,OP,END,NL }; static const char*src; static int tk; static char*tv; static int incomplete,serr; static char*hdq[8]; static struct redir*hdr[8]; static int nhd;
 struct redir { int fd,type; char*w; struct redir*next; };   // type: 0 < , 1 > , 2 >> , 3 >& , 4 heredoc
 struct node { int t; char**w; int nw; struct redir*r; struct node*a,*b,*c,*next; char*name; };
 enum { CMD,PIPE,AND,OR,SEQ,BG,IF,WHILE,UNTIL,FOR,SUB,GRP,FUNC,NOT,CASE,ITEM };
-static int skipq(const char*s){ // 引用・$(...) の塊の長さ
+static int skipq(const char*s){ // Length of a block of quotes or $(...)
   if(*s=='\\') return s[1]?2:1; if(*s=='\''){ const char*e=strchr(s+1,'\''); if(!e){ incomplete=1; return strlen(s); } return e-s+1; }
   if(*s=='"'){ int i=1; while(s[i]&&s[i]!='"'){ if(s[i]=='\\'&&s[i+1]) i+=2; else if(s[i]=='$'&&s[i+1]=='(') i+=skipq(s+i); else i++; } if(!s[i]){ incomplete=1; return i; } return i+1; }
   if(*s=='`'){ const char*e=strchr(s+1,'`'); if(!e){ incomplete=1; return strlen(s); } return e-s+1; }
@@ -50,7 +50,7 @@ static struct node*andor(void){ struct node*n=pipeline(); while(isop("&&")||isop
 static struct node*list(void){ struct node*r=NULL; nls(); while(!serr&&!incomplete&&tk!=END&&!isop(")")&&!isop(";;")&&!isw("then")&&!isw("else")&&!isw("elif")&&!isw("fi")&&!isw("do")&&!isw("done")&&!isw("}")&&!isw("esac")){
     struct node*n=andor(); if(isop("&")){ struct node*b=mk(BG); b->a=n; n=b; next(); } else if(isop(";")) next(); else if(tk!=NL&&tk!=END&&!isop(")")&&!isop(";;")){ if(!isw("}")) err(); } nls(); if(r){ struct node*s=mk(SEQ); s->a=r; s->b=n; r=s; } else r=n; } return r; }
 
-// ---- 展開 ----
+// ---- Expansion ----
 static int run(struct node*); static int runstr(const char*);
 struct words { char**w; int n; }; static void wadd(struct words*o,char*s){ o->w=realloc(o->w,(o->n+2)*8); o->w[o->n++]=s; o->w[o->n]=NULL; }
 static char*capture(const char*s,int n){ int p[2]; flush(); pipe(p); char*c=malloc(n+1); memcpy(c,s,n); c[n]=0; i64 k=fork(); if(!k){ inter=0; close(p[0]); dup2(p[1],1); close(p[1]); exit(runstr(c)); } close(p[1]); u64 l; char*o=slurp(p[0],&l); close(p[0]); int st; waitpid(k,&st,0); last=st>>8&255; while(l&&o[l-1]=='\n') o[--l]=0; free(c); return o; }
@@ -61,7 +61,7 @@ static i64 aprim(void){ asp(); if(*ax=='('){ ax++; i64 v=aexp(0); asp(); if(*ax=
 static i64 aexp(int lv){ static const struct { char o[3]; int p; } t[]={{"||",1},{"&&",2},{"==",6},{"!=",6},{"<=",7},{">=",7},{"<<",8},{">>",8},{"|",3},{"^",4},{"&",5},{"<",7},{">",7},{"+",9},{"-",9},{"*",10},{"/",10},{"%",10}}; i64 a=aprim();
   for(;;){ asp(); int i; for(i=0;i<18;i++) if(!strncmp(ax,t[i].o,strlen(t[i].o))) break; if(i==18||t[i].p<=lv) return a; ax+=strlen(t[i].o); i64 b=aexp(t[i].p); switch(i){ case 0: a=a||b; break; case 1: a=a&&b; break; case 2: a=a==b; break; case 3: a=a!=b; break; case 4: a=a<=b; break; case 5: a=a>=b; break; case 6: a<<=b; break; case 7: a>>=b; break; case 8: a|=b; break; case 9: a^=b; break; case 10: a&=b; break; case 11: a=a<b; break; case 12: a=a>b; break; case 13: a+=b; break; case 14: a-=b; break; case 15: a*=b; break; case 16: a=b?a/b:0; break; case 17: a=b?a%b:0; break; } } }
 static char*ex1(const char*s);
-// $... を 1 つ読んで値を返す。*len に消費した文字数
+// Reads one $... and returns its value. *len gets the number of characters used
 static char*dollar(const char*s,int*len){
   if(s[1]=='('&&s[2]=='('){ int n=skipq(s); *len=n; char*c=malloc(n); memcpy(c,s+3,n-5); c[n-5]=0; char*x=ex1(c); const char*sv=ax; ax=x; i64 v=aexp(0); ax=sv; char*b=malloc(24); snprintf(b,24,"%lld",v); return b; }
   if(s[1]=='('){ int n=skipq(s); *len=n; return capture(s+2,n-3); }
@@ -70,14 +70,14 @@ static char*dollar(const char*s,int*len){
     if(op=='%'||op=='#'){ int lng=*w==op; if(lng) w++; w=ex1(w); int L=strlen(v),best=-1; for(int i=0;i<=L;i++){ char*t=strdup(v); int m; if(op=='%') m=glob_match(w,t+i); else { t[i]=0; m=glob_match(w,t); } if(m){ if(best<0||(op=='%')!=lng) best=i; } } if(best<0) return v; v=strdup(v); if(op=='%'){ v[best]=0; return v; } return v+best; } return v; }
   int k=1; if(strchr("?$!#",s[1])&&s[1]) k=2; else if(s[1]>='0'&&s[1]<='9') k=2; else while(((s[k]|32)>='a'&&(s[k]|32)<='z')||s[k]=='_'||(k>1&&s[k]>='0'&&s[k]<='9')) k++; if(k==1){ *len=1; return "$"; } char*n=malloc(k); memcpy(n,s+1,k-1); n[k-1]=0; *len=k; char*v=getv(n); return v?v:""; }
 static int cmpn(const char*a,const char*b){ return strcmp(a,b); }
-static void globx(struct words*o,char*pat){ // pat は引用部を \ で保護済み。1 階層ずつ照合する
+static void globx(struct words*o,char*pat){ // Quoted parts of pat are already protected with \. Matches one folder level at a time
   int has=0; for(char*p=pat;*p;p++){ if(*p=='\\'&&p[1]) p++; else if(strchr("*?[",*p)) has=1; }
   if(has){ struct words cur={0}; char*p=pat; wadd(&cur,strdup(*p=='/'?"/":"")); while(*p=='/') p++;
     while(*p){ char c[256]; int k=0; while(*p&&*p!='/'&&k<255) c[k++]=*p++; c[k]=0; int more=*p=='/'; while(*p=='/') p++; struct words nx={0};
       for(int i=0;i<cur.n;i++){ i64 f=open(*cur.w[i]?cur.w[i]:".",0,0); if(f<0) continue; char b[2048]; i64 n; while((n=getdents(f,b,2048))>0) for(i64 q=0;q<n;){ struct dent*d=(void*)(b+q); q+=d->len; if(d->name[0]=='.'&&c[0]!='.') continue; if(!glob_match(c,d->name)) continue; char*r=malloc(strlen(cur.w[i])+strlen(d->name)+2); strcpy(r,cur.w[i]); strcpy(r+strlen(r),d->name); if(more){ struct st s; if(stat(r,&s)<0||!ISDIR(s.mode)) continue; strcpy(r+strlen(r),"/"); } wadd(&nx,r); } close(f); } cur=nx; }
     if(cur.n){ sort_ptrs(cur.w,cur.n,cmpn); for(int i=0;i<cur.n;i++) wadd(o,cur.w[i]); return; } }
   char*d=pat; for(char*p=pat;*p;p++){ if(*p=='\\'&&p[1]) p++; *d++=*p; } *d=0; wadd(o,pat); }
-static void expand(const char*s,struct words*o,int split){ // split=0 なら 1 語のまま、展開・glob もしない
+static void expand(const char*s,struct words*o,int split){ // split=0: stays one word, no expansion and no glob
   struct buf b={0}; bs(&b,""); int have=0,q=0; bp(&b,0); b.n=0; if(*s=='~'&&(!s[1]||s[1]=='/')){ char*h=getv("HOME"); bs(&b,h?h:"/"); s++; have=1; }
 #define LIT(c) do{ char c_=(c); if(split&&strchr("*?[\\",c_)&&c_) bp(&b,'\\'); bp(&b,c_); have=1; }while(0)
   while(*s){
@@ -90,7 +90,7 @@ static void expand(const char*s,struct words*o,int split){ // split=0 なら 1 �
   if(have||!split){ if(split) globx(o,b.b); else wadd(o,b.b); } }
 static char*ex1(const char*s){ struct words w={0}; expand(s,&w,0); return w.w[0]; }
 
-// ---- 実行 ----
+// ---- Running ----
 static int doredir(struct redir*r){ for(;r;r=r->next){ char*w=ex1(r->w); i64 f; if(r->type==3){ if(*w=='-'){ close(r->fd); continue; } f=dup2(atoi(w),r->fd); if(f<0){ eprintf("sh: %s: %s\n",w,errstr(f)); return -1; } continue; }
     if(r->type==4){ int p[2]; pipe(p); if(!fork()){ close(p[0]); write(p[1],w,strlen(w)); exit(0); } close(p[1]); f=p[0]; } else f=open(w,r->type==0?0:O_WR|O_CREAT|(r->type==1?O_TRUNC:O_APPEND),0666); if(f<0){ eprintf("sh: %s: %s\n",w,errstr(f)); return -1; } if(f!=r->fd){ dup2(f,r->fd); close(f); } } return 0; }
 static int assign(const char*s){ if(!((*s|32)>='a'&&(*s|32)<='z')&&*s!='_') return 0; int i=0; while(((s[i]|32)>='a'&&(s[i]|32)<='z')||s[i]=='_'||(s[i]>='0'&&s[i]<='9')) i++; return s[i]=='='?i:0; }
@@ -101,7 +101,7 @@ static int waitfor(i64 p){ int st=0; i64 r; while((r=waitpid(p,&st,2))==-4); if(
 static void child(void){ if(inter){ setpgid(0,0); } inter=0; for(int s=1;s<32;s++) if(s==2||s==3||s==20||s==21||s==22) sigset(s,NULL); }
 static void execv_(char**a){ char**e=mkenv(); i64 r=-2; if(strchr(a[0],'/')) r=execve(a[0],a,e); else { char*p=getv("PATH"); if(!p) p="/bin"; while(*p){ char b[512]; int k=0; while(*p&&*p!=':'&&k<250) b[k++]=*p++; if(*p) p++; b[k++]='/'; snprintf(b+k,512-k,"%s",a[0]); i64 x=execve(b,a,e); if(x!=-2) r=x; if(x==-8) break; snprintf(b+k,512-k,"%s.exe",a[0]); execve(b,a,e); } }
   if(r==-8){ char*s[64]={"sh"}; int k=1; for(;a[k-1]&&k<63;k++) s[k]=a[k-1]; execve("/bin/sh",s,e); } if(r==-2) eprintf("sh: %s: not found\n",a[0]); else eprintf("sh: %s: %s\n",a[0],errstr(r)); exit(r==-2?127:126); }
-static int builtin(char**a,int n){ // -1 = 組み込みではない
+static int builtin(char**a,int n){ // -1 = not a builtin
   char*c=a[0]; if(!strcmp(c,":")) return 0; if(!strcmp(c,"cd")){ char*d=n>1?a[1]:getv("HOME"); if(n>1&&!strcmp(d,"-")) d=getv("OLDPWD"); char o[1024],w[1024]; getcwd(o,1024); i64 r=chdir(d?d:"/"); if(r<0){ eprintf("cd: %s: %s\n",d,errstr(r)); return 1; } getcwd(w,1024); setv("OLDPWD",o,0); setv("PWD",w,1); return 0; }
   if(!strcmp(c,"exit")) exit(n>1?atoi(a[1]):last); if(!strcmp(c,"export")){ for(int i=1;i<n;i++){ int k=assign(a[i]); if(k){ a[i][k]=0; setv(a[i],a[i]+k+1,1); } else setv(a[i],NULL,1); } if(n==1) for(struct var*v=vars;v;v=v->next) if(v->ex) printf("export %s=%s\n",v->n,v->v); return 0; }
   if(!strcmp(c,"set")){ if(n==1) for(struct var*v=vars;v;v=v->next) printf("%s=%s\n",v->n,v->v); else if(!strcmp(a[1],"--")){ npos=n-1; pos=malloc(n*8); pos[0]="sh"; for(int i=2;i<n;i++) pos[i-1]=strdup(a[i]); } return 0; } if(!strcmp(c,"unset")){ for(int i=1;i<n;i++) unsetv(a[i]); return 0; }
@@ -135,9 +135,9 @@ static int run(struct node*n){
 static int runstr(const char*s){ const char*os=src; int ot=tk; char*ov=tv; src=s; incomplete=serr=nhd=0; next(); struct node*n=list(); int bad=serr,inc=incomplete; if(!bad&&!inc&&tk!=END){ err(); bad=1; } src=os; tk=ot; tv=ov; incomplete=serr=0; if(inc){ eprintf("sh: unexpected end of file\n"); return last=2; } if(bad) return last=2; return run(n); }
 static int isinc(const char*s){ src=s; incomplete=serr=nhd=0; next(); list(); int r=incomplete&&!serr; incomplete=serr=0; if(!r) return 0; return 1; }
 
-// ---- 行編集 ----
+// ---- Line editing ----
 static char*hist[200]; static int nh;
-// scr = 行の先頭 (プロンプトの左端) から数えた、いまのカーソルの位置。折り返して何行にもなっていても先頭へ戻れる
+// scr = position of the cursor counted from the start of the line (left end of the prompt). It can return to the start even when the line is wrapped over many rows
 static int scr; static int wid(const char*s,int n){ int w=0; for(int i=0;i<n;i++){ if(s[i]==27){ while(i<n&&!((s[i]|32)>='a'&&(s[i]|32)<='z')) i++; continue; } if((s[i]&0xc0)!=0x80) w++; } return w; }
 static int columns(void){ u16 w[4]={0}; ioctl(1,0x5413,w); return w[1]?w[1]:80; }
 static void redraw(const char*pr,char*b,int n,int c){
@@ -149,7 +149,7 @@ static void complete(const char*pr,char*b,int*n,int*c){
   if(!m.n) return; int cm=strlen(m.w[0]); for(int i=1;i<m.n;i++){ int j=0; while(j<cm&&m.w[i][j]==m.w[0][j]) j++; cm=j; } if(cm==bl&&m.n>1){ sort_ptrs(m.w,m.n,cmpn); printf("\n"); for(int i=0;i<m.n;i++) printf("%s  ",m.w[i]); printf("\n"); scr=0; return; }
   char add[300]; int k=0; for(int i=bl;i<cm;i++) add[k++]=m.w[0][i]; if(m.n==1&&add[MAX(k-1,0)]!='/'&&m.w[0][cm-1]!='/') add[k++]=' '; if(*n+k>4000) return; memmove(b+*c+k,b+*c,*n-*c); memcpy(b+*c,add,k); *n+=k; *c+=k; }
 static int intr;
-static char*edit(const char*pr){ // Ctrl-D で NULL。Ctrl-C は intr=1 で空行
+static char*edit(const char*pr){ // NULL on Ctrl-D. Ctrl-C sets intr=1 and gives an empty line
   static char b[4096]; int n=0,c=0,h=nh; struct tio t; if(tty_raw(&t,1)<0){ puts_(pr); flush(); int l; char*s=readline_fd(0,&l); if(s&&l&&s[l-1]=='\n') s[l-1]=0; return s; } scr=0; redraw(pr,b,0,0);
   for(;;){ char x; i64 r=read(0,&x,1); if(r==-4) continue; if(r<=0){ tty_raw(&t,0); return NULL; }
     if(x=='\r'||x=='\n') break; if(x==4){ if(!n){ tty_raw(&t,0); return NULL; } x=0; if(c<n){ memmove(b+c,b+c+1,n-c-1); n--; } }

@@ -1,83 +1,83 @@
-# Lamella の方針と計画
+# Lamella: principles and plan
 
-## 方針
+## Principles
 
-1. **最終目標は iPhone の UTM SE で快適に動くこと。** JIT がなく命令を 1 つずつまねるので、PC よりずっと遅い前提で作る。
-2. **入れるものをインストール時に選べる。** 選ばなかったものは、ディスクもメモリも使わない。
-3. **デスクトップは X11 を使わず自作する。** フレームバッファへ直接描き、入力は `/dev/input` から読む。
-   既存の X11 アプリとの互換は目標にしない。X11 でできることを、自分のやり方でできるようにする。
+1. **The final goal is to run well in UTM SE on an iPhone.** There is no JIT and every instruction is imitated one by one, so assume it is far slower than a PC.
+2. **You choose what to install.** What you leave out uses no disk and no memory.
+3. **The desktop is written from scratch, without X11.** It draws straight to the frame buffer and reads input from `/dev/input`.
+   Running existing X11 apps is not a goal. What X11 can do should become possible in Lamella's own way.
 
-4. **1 つの OS を、あらゆる用途に使えるようにする。** デスクトップ、サーバー、ネットワークの管理、テレビ、スマホ。
-   用途ごとに別の OS を作るのではなく、小さな共通の土台に、入れる組を足して形を変える。
+4. **One OS for every use.** Desktop, server, network management, TV, phone.
+   Instead of a separate OS for each, add groups to one small common base to change its shape.
 
-## 用途ごとの道筋
+## The way to each use
 
-| 用途 | もうあるもの | 足りないもの |
+| Use | Already there | Still missing |
 |---|---|---|
-| デスクトップ | 窓、ファイル、端末、設定、Linux / Windows のコンソールアプリ | 日本語入力、音、USB キーボード、画面を持つ Linux アプリの受け入れ（ブラウザーはこれで動かす） |
-| サーバー | 軽さ、失敗しても戻る更新、TCP/IP | 外からの接続の受け付け、利用者と権限、SSH、常駐プログラムの管理、virtio のディスク |
-| ネットワークの管理 | 通信の記録と表示 | 複数のカード、転送と NAT、ファイアウォール、DHCP と名前引きのサーバー、機器の一覧 |
-| テレビ | 大きさに合わせて描く画面 | ARM64 への対応、リモコンで動かせる画面、音、動画の再生（機器の支援が必要）。有料配信は著作権保護の部品がもらえないので対象外 |
-| スマホ | iPhone の UTM SE の中で起動 | タッチ、縦の画面、文字入力。OS として直接入れるには ARM64 と、機種ごとの部品（通信・電池・カメラ）が必要。開放されている機種に限る |
+| Desktop | Windows, files, terminal, settings, Linux / Windows console programs | Japanese input, sound, USB keyboards, Linux programs with windows (browsers would run this way) |
+| Server | Small size, updates that go back if they fail, TCP/IP | Accepting connections, users and permissions, SSH, managing services, virtio disks |
+| Network management | Recording and showing traffic | More than one card, forwarding and NAT, firewall, DHCP and name servers, a list of devices |
+| TV | A screen that adapts to its size | ARM64, a screen for remote controls, sound, video playback (needs help from the hardware). Paid streaming is out of scope, because the copy protection parts are not available |
+| Phone | Starts inside UTM SE on an iPhone | Touch, upright screen, typing. Installing it directly needs ARM64 and parts for each model (radio, battery, camera). Only for models that are open |
 
-作る順番の考え方: **みんなが使う所から作る。**
+How the order is chosen: **start with what everyone uses.**
 
-1. 共通の土台: ディスク上のファイルシステム（済み）、利用者と権限、UEFI・SATA・NVMe・USB キーボード。どの用途にも要り、実物の PC に入れられるようになる
-2. サーバー: 接続の受け付け、SSH、常駐プログラム。画面のドライバーがいらず、今あるネットワークの続きで作れる
-3. ネットワークの管理: 2 の上に、転送・ファイアウォール・一覧の画面を足す
-4. ARM64 への対応: Raspberry Pi など。テレビとスマホの入り口になる
-5. テレビ、スマホ: 同じ部品で、リモコン用・指用の画面を作る
+1. Common base: a file system on the disk (done), users and permissions, UEFI, SATA, NVMe, USB keyboards. Every use needs these, and they make it possible to install on a real PC
+2. Server: accepting connections, SSH, services. No graphics drivers are needed, and it builds on the network that is already there
+3. Network management: add forwarding, a firewall and overview screens on top of 2
+4. ARM64: Raspberry Pi and others. The door to TVs and phones
+5. TV and phone: screens for remote controls and for fingers, made from the same parts
 
-インストールのときは「デスクトップ / サーバー / ネットワーク / テレビ」から形を選ぶと、入れる組が決まるようにする。
+When installing, choosing a shape (desktop / server / network / TV) should decide which groups go in.
 
-## 軽さの守り方
+## Keeping it light
 
-機能を足すたびに `python tests/cost.py`（命令数）と `python tests/bench.py`（コピーと起動の速さ）を測る。
-命令数は PC の速さに左右されないので、UTM SE での重さを比べる目安になる。
+Every time something is added, measure `python tests/cost.py` (number of instructions) and `python tests/bench.py` (speed of copying and starting).
+The number of instructions does not depend on the speed of the PC, so it shows how heavy things are in UTM SE.
 
-| 項目 | 今の値 |
+| Item | Now |
 |---|---|
-| 起動からプロンプトまで | 2 千万命令以下 |
-| コマンド 1 回 | 100〜300 万命令 |
-| 起動直後のメモリ | 約 0.6MB（0.3 は約 3.3MB） |
+| From start to prompt | 20 million instructions or less |
+| One command | 1 to 3 million instructions |
+| Memory right after the start | about 0.6 MB (0.3 used about 3.3 MB) |
 
-- 画面カードは自動で判別する。VGA があれば一番軽い文字画面を使う。
-- 待機中は何もしない。今は 1 秒に 100 回タイマーで起きているので、必要な時だけ起きる形に変える。
-- 画面は変わった部分だけ描く。800x600・32bit の全画面コピーは約 190 万バイト（8 バイト単位で 24 万回）になる。
+- The graphics card is found automatically. If there is VGA, the lightest text screen is used.
+- Do nothing while waiting. It now wakes up 100 times a second for the timer, so change it to wake up only when needed.
+- Draw only what changed. Copying a full 800x600 screen in 32-bit color is about 1.9 million bytes (240 thousand copies of 8 bytes).
 
-## 作る順番
+## Order of work
 
-| 段階 | 内容 | できあがりの確認 |
+| Stage | Contents | How to tell it is done |
 |---|---|---|
-| 0. 実機確認（済み） | UTM SE（x86_64・i440FX・IDE・UEFI オフ）で起動直後からシリアル端末で操作できた。画面カードを VGA にすると画面にも出た。その後 bochs-display と virtio-gpu にも対応（iPhone では未確認）。`time sha256sum /bin/kbox` は 0.042 秒 | プロンプトが出てキー入力できる |
-| 1. 土台（一部済み） | 済み: ディスク上のファイルシステム、IDE の DMA。残り: タイマーの改善 | 待機時の CPU がほぼ 0、全ファイルが再起動後も残る |
-| 1.5 更新（済み） | 済み: OS 本体の二重化、自動で戻す、USB メモリ・2 台目のディスク・ネットからの更新、署名。残り: 部品ごとの入れ替え | 電源断や壊れた版でも必ず起動する |
-| 2. 選べるインストール（一部済み） | 済み: ISO から起動し、組ごとに選んで入れる。残り: パッケージ形式、あとからの追加と削除 | 必須だけの構成で起動し、あとから足せる |
-| 3. 描画（済み） | フレームバッファ、差分描画、マウスカーソル、`/dev/input`、ウィンドウの大きさへの追従、TrueType（なめらか・ClearType 方式）。タッチは未確認 | タッチでカーソルが動く |
-| 4. 画面サーバー（済み） | アプリは別プロセス。画面の内容は共有メモリで渡す | アプリが落ちても画面が残る |
-| 5. ウィンドウ管理（済み） | 重ね、移動、選択、変わった部分だけの描き直し | 移動中に描く量が窓の面積程度に収まる |
-| 6. 部品（一部済み） | 済み: ボタン、メニュー。残り: 入力欄、選択、共通のスクロールバー | 部品だけで設定画面が作れる |
-| 7. アプリ（一部済み） | 済み: ターミナル、ファイルの一覧と起動、設定。残り: ファイルのコピー・移動・削除、文章の編集、画像 | マウスだけで基本操作ができる |
-| 8. 日本語入力 | かな漢字変換 | ターミナルと入力欄で日本語が打てる |
+| 0. Check on a real device (done) | In UTM SE (x86_64, i440FX, IDE, UEFI off) it could be used from the serial terminal right away. With the graphics card set to VGA it also showed on the screen. bochs-display and virtio-gpu were added later (not checked on an iPhone). `time sha256sum /bin/kbox` takes 0.042 seconds | The prompt appears and keys work |
+| 1. Base (partly done) | Done: file system on the disk, DMA for IDE. Left: a better timer | Almost no CPU while waiting, and all files are still there after a restart |
+| 1.5 Updates (done) | Done: two copies of the system, going back by itself, updates from a USB stick, a second disk or the internet, signatures. Left: replacing single parts | It always starts, even after a power loss or with a broken version |
+| 2. Choosing what to install (partly done) | Done: start from the ISO and choose groups. Left: a package format, adding and removing later | It starts with only the required parts, and more can be added later |
+| 3. Drawing (done) | Frame buffer, drawing only changes, mouse pointer, `/dev/input`, following the size of the window, TrueType (smooth and ClearType). Touch is not checked | The pointer moves by touch |
+| 4. Display server (done) | Apps are separate processes. The contents of the screen are passed in shared memory | The screen survives when an app crashes |
+| 5. Window manager (done) | Stacking, moving, selecting, redrawing only what changed | Moving a window draws about as much as its area |
+| 6. Widgets (partly done) | Done: buttons, menus. Left: text fields, selection, a common scroll bar | A settings window can be made from widgets alone |
+| 7. Apps (partly done) | Done: terminal, listing and starting files, settings. Left: copying, moving and deleting files, editing text, pictures | Everyday things can be done with the mouse alone |
+| 8. Japanese input | Converting kana to kanji | Japanese can be typed in the terminal and in text fields |
 
-ネットワークはカーネルに入っている（e1000 と virtio-net、TCP/IP、DHCP）。暗号化通信と署名の確認は `update` の中にある。
+The network is in the kernel (e1000 and virtio-net, TCP/IP, DHCP). Encrypted connections and signature checks are in `update`.
 
-## 構成の案
+## Planned groups
 
-| 組 | 中身 | 大きさの目安 |
+| Group | Contents | Approximate size |
 |---|---|---|
-| 必須 | カーネル、起動スクリプト、シェル、基本コマンド | 約 230KB（実測） |
-| 任意: BusyBox | `vi` `awk` `tar` など | 約 1MB（実測） |
-| 任意: Windows 互換 | `winrun` | 約 120KB（実測） |
-| 任意: パッケージ管理、エディタ | これから作る | 未定 |
-| 任意: デスクトップ | 画面サーバー、部品、アプリ | 約 130KB（実測） |
-| 任意: フォント | 日本語とラテン文字 | 約 1MB（実測） |
-| 任意: 日本語入力 | これから作る | 未定 |
+| Required | Kernel, start script, shell, basic commands | about 230 KB (measured) |
+| Optional: BusyBox | `vi` `awk` `tar` and more | about 1 MB (measured) |
+| Optional: Windows support | `winrun` | about 120 KB (measured) |
+| Optional: package manager, editor | Not made yet | Not known |
+| Optional: desktop | Display server, widgets, apps | about 130 KB (measured) |
+| Optional: fonts | Japanese and Latin letters | about 1 MB (measured) |
+| Optional: Japanese input | Not made yet | Not known |
 
-## 先に解決すること
+## To solve first
 
-- **画面の使いやすさ。** Settings はキーボードだけで使えるが、Files とメニューはまだ。文字の拡大と読み上げもない。
-- **タッチ操作。** マウスには対応した。残りは指の位置をそのまま受け取れる絶対座標の入力装置（USB か virtio のタブレット）に対応する。
-- **シェルのメモリ。** 1 行打つごとに約 2KB 増え、シェルを終えるまで戻らない（構文木を解放していない）。
-- **日本語フォント。** 描くのは使う文字だけだが、読んだファイル（約 1MB）はメモリに残る。足りなくなれば返すが、使っている間は減らない。
-- **窓の移動の重さ。** 1 回動かすたびに窓の面積ぶんを描く。UTM SE で重ければ、画面カード側のコピーか、枠だけ動かす方式を足す。
+- **Ease of use.** Settings works with the keyboard alone, but Files and the menu do not yet. There is no larger text and no reading aloud.
+- **Touch.** The mouse works. What is left is support for absolute pointing devices (USB or virtio tablets) that report where the finger is.
+- **Memory of the shell.** It grows by about 2 KB for every line you type and is not given back until the shell ends (the syntax tree is not freed).
+- **Japanese fonts.** Only the characters in use are drawn, but the file (about 1 MB) stays in memory once read. It is given back when memory runs low, but not while it is in use.
+- **Cost of moving windows.** Every step draws the whole area of the window. If this is too heavy in UTM SE, copy on the graphics card or move only the outline.

@@ -1,7 +1,7 @@
-// ネットワークカード: Intel e1000 系 (VirtualBox / QEMU / 古い実機) と virtio-net。割り込みは使わず、nic_poll が届いた分を渡す
+// Network cards: Intel e1000 family (VirtualBox / QEMU / older real machines) and virtio-net. No interrupts. nic_poll hands over what has arrived
 #include "k.h"
 u32 nic_pci=~0u,nic_rx,nic_tx,nic_drop; u8 nic_mac[6]; const char*nic_name="none";
-#define NR 64          // 受け取る箱の数 (1 つ 2KB)
+#define NR 64          // Number of receive buffers (2KB each)
 #define NT 32
 static int kind,ri,ti; static u8*rb,*tb;   // kind: 1=e1000 2=virtio
 static u8*pages_of(u64 bytes){ u64 p=alloc_range(PGUP(bytes)>>12); return p?P2V(p):NULL; }
@@ -9,7 +9,7 @@ static u8*pages_of(u64 bytes){ u64 p=alloc_range(PGUP(bytes)>>12); return p?P2V(
 int nic_id(u32 id){ u32 v=id&0xffff,d=id>>16; if(v==0x1af4) return d==0x1000||d==0x1041; return v==0x8086&&(d==0x100e||d==0x100f||d==0x1004||d==0x10d3); }
 
 // ---- e1000 ----
-struct ed { u64 a; u16 len; u16 x; u8 st,err; u16 sp; };   // 受信。送信では x の下位=0, 上位=命令
+struct ed { u64 a; u16 len; u16 x; u8 st,err; u16 sp; };   // Receiving. When sending, low half of x=0, high half=command
 static volatile u32*er; static volatile struct ed*rd,*td;
 #define E(o) er[(o)/4]
 static int e1000_init(void){
@@ -25,7 +25,7 @@ struct vd { u64 a; u32 l; u16 f,n; }; struct vq { struct vd*d; u16*av; volatile 
 static int virtio_init(void){
   volatile u8*c=NULL,*dc=NULL; u8*nb=NULL; u32 mul=0; pci_w(nic_pci,4,(pci_r(nic_pci,4)&0xffff)|6);
   for(int o=pci_r(nic_pci,0x34)&0xfc,k=0;o&&k<48;o=pci_r(nic_pci,o+1)&0xfc,k++){ if((pci_r(nic_pci,o)&255)!=9) continue; int t=pci_r(nic_pci,o+3)&255,b=pci_r(nic_pci,o+4)&255; if((t!=1&&t!=2&&t!=4)||b>5) continue; u8*m=pci_map(pci_bar(nic_pci,b)+pci_r(nic_pci,o+8),pci_r(nic_pci,o+12)); if(!pci_bar(nic_pci,b)||!m) return -EIO; if(t==1&&!c) c=m; if(t==4&&!dc) dc=m; if(t==2&&!nb) nb=m,mul=pci_r(nic_pci,o+16); }
-  if(!c||!dc||!nb) return -EIO;   // 古い形 (0.9) だけの装置は使えない
+  if(!c||!dc||!nb) return -EIO;   // Devices with only the old layout (0.9) cannot be used
 #define C8(o) (*(volatile u8*)(c+(o)))
 #define C16(o) (*(volatile u16*)(c+(o)))
 #define C32(o) (*(volatile u32*)(c+(o)))
@@ -36,7 +36,7 @@ static int virtio_init(void){
 
 int nic_init(void){ if(kind) return 0; if(nic_pci==~0u) return -ENODEV; rb=pages_of(NR*2048); tb=pages_of(NT*2048); if(!rb||!tb) return -ENOMEM; int e=(pci_r(nic_pci,0)&0xffff)==0x1af4?virtio_init():e1000_init(); if(e<0){ free_range(V2P(rb),NR/2); free_range(V2P(tb),NT/2); nic_pci=~0u; return e; } return 0; }
 int nic_link(void){ return kind==1?!!(E(8)&2):kind==2; }
-// 1 つ送る。送る箱が全部使用中なら捨てる (TCP が送り直す)
+// Send one. Dropped if all send buffers are in use (TCP sends it again)
 void nic_send(const void*p,u32 n){
   if(!kind||n>1514) return; u8*b=tb+ti*2048; u32 l=MAX(n,60);
   if(kind==1){ volatile struct ed*d=&td[ti]; if(!(d->st&1)){ nic_drop++; return; } memcpy(b,p,n); memset(b+n,0,l-n); d->len=l; d->st=0; d->x=0x0b<<8; FENCE; ti=(ti+1)%NT; E(0x3818)=ti; }

@@ -1,4 +1,4 @@
-// Lamella ユーザー側の小さなライブラリ (libc の代わり)
+// The small user library of Lamella (instead of libc)
 #pragma once
 typedef unsigned char u8; typedef unsigned short u16; typedef unsigned int u32; typedef unsigned long long u64; typedef long long i64; typedef int i32; typedef short i16;
 #define NULL ((void*)0)
@@ -47,6 +47,6 @@ i64 atoi(const char*); void *malloc(u64); void free(void*); void *realloc(void*,
 typedef __builtin_va_list va_list;
 int vfmt(void(*put)(void*,char),void*ctx,const char*f,va_list ap);
 int snprintf(char*,u64,const char*,...); int printf(const char*,...); int eprintf(const char*,...); void putch(char); void puts_(const char*); void outn(const void*,u64); void flush(void); void exit(int) __attribute__((noreturn));
-char *getenv(const char*); void sigset(int s,void*h); int tty_raw(struct tio*save,int on); const char *errstr(i64); char *readline_fd(int fd,int *len); // 1 行 malloc して返す (改行は残す)。終端で NULL
+char *getenv(const char*); void sigset(int s,void*h); int tty_raw(struct tio*save,int on); const char *errstr(i64); char *readline_fd(int fd,int *len); // Returns one line from malloc (with its newline). NULL at the end
 char *slurp(int fd,u64*len); u64 now_ms(void); int glob_match(const char*p,const char*s); void sort_ptrs(char**,int,int(*)(const char*,const char*));
 int main(int,char**);

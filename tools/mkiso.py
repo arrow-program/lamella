@@ -1,11 +1,11 @@
-"""起動できる ISO を作る (build.py が使う)。CD でも、そのまま USB メモリに書いても起動する。
-  並び: 0 = ディスク用の起動部分 (32KB)、16- = ISO9660 の目次、起動用の表、README.TXT、LAMELLA.UPD (OS 本体)、cdboot"""
+"""Makes an ISO that starts (used by build.py). It starts as a CD, and also when written directly to a USB stick.
+  Layout: 0 = boot part for disks (32KB), 16- = directory of ISO9660, boot table, README.TXT, LAMELLA.UPD (the system), cdboot"""
 import struct, time
 def make(s1, s2, cdboot, pkg, readme, data_secs):
     S = 2048; pad = lambda b: b + bytes(-len(b) % S); both = lambda f, v: struct.pack("<" + f, v) + struct.pack(">" + f, v); t = time.gmtime()
     files = [("README.TXT;1", readme), ("LAMELLA.UPD;1", pkg)]; first = 23; at = []; n = first
     for _, d in files: at.append(n); n += (len(d) + S - 1) // S
-    total = n + 150        # 終わりの余白 (読み過ぎる装置のため)
+    total = n + 150        # margin at the end (for drives that read too far)
     def rec(name, lba, size, d=False): nm = name if isinstance(name, bytes) else name.encode(); l = 33 + len(nm) + (len(nm) + 1) % 2; return struct.pack("<BB", l, 0) + both("I", lba) + both("I", size) + bytes((t.tm_year - 1900, t.tm_mon, t.tm_mday, t.tm_hour, t.tm_min, t.tm_sec, 0)) + bytes((2 if d else 0, 0, 0)) + both("H", 1) + bytes([len(nm)]) + nm + bytes((len(nm) + 1) % 2)
     root = 19; pt = struct.pack("<BBIHBB", 1, 0, root, 1, 0, 0); stamp = time.strftime("%Y%m%d%H%M%S00", t).encode() + b"\0"; none = b"0" * 16 + b"\0"
     pvd = b"\1CD001\1\0" + b" " * 32 + b"LAMELLA".ljust(32) + bytes(8) + both("I", total) + bytes(32) + both("H", 1) + both("H", 1) + both("H", S) + both("I", len(pt)) + struct.pack("<II", 20, 0) + struct.pack(">II", 21, 0) + rec(b"\0", root, S, True) + b" " * 128 * 4 + b" " * 37 * 3 + stamp + stamp + none + stamp + b"\1\0"

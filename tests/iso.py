@@ -1,4 +1,4 @@
-"""インストール用 ISO の試験: CD と USB メモリからの起動、選んで入れる、入れ直し、断る場合、VirtualBox。引数で組を選べる"""
+"""Tests of the ISO for installing: start from a CD and a USB stick, choose groups, install again, refusals, VirtualBox. Arguments choose the groups"""
 import concurrent.futures as cf, os, pathlib, re, shutil, struct, sys, tempfile, time
 from vm import VM, R
 sys.path.insert(0, str(R / "tools"))
@@ -21,37 +21,37 @@ def group(name):
         def g():
             b = Box(name)
             try: f(b)
-            except Exception as e: b.o.append(f"NG 例外 {repr(e)[-1200:]}")
+            except Exception as e: b.o.append(f"NG exception {repr(e)[-1200:]}")
             b.off(); shutil.rmtree(b.d, ignore_errors=True); return f"== {name}\n   " + "\n   ".join(b.o)
         return g
     return deco
 def talk(v, *steps, t=60):
     for want, say in steps: v.until(want, t); v.send(say + "\n")
-@group("CD から入れる")
+@group("Install from a CD")
 def cd(b):
     v = b.cd(); t = time.time()
     while "running from the CD" not in v.out and time.time() - t < 5: v.run("sleep 0.2")
-    b.ok("CD から起動と案内", "running from the CD" in v.out, f"{v.boot_time:.1f} 秒"); b.ok("メモリ", True, v.run("free | tail -n 1")); b.ok("試している状態", "state live" in v.run("cat /dev/boot")); b.ok("ディスクは変わらない", not any(b.img.read_bytes()[:1 << 20]))
-    v.send("install\n"); talk(v, (r"Enter to go on.*: ", "q")); b.ok("やめられる", "Nothing was changed" in v.until(r"# (\x1b\[K)?", 10)); b.ok("やめたら変わらない", not any(b.img.read_bytes()[:1 << 20]))
-    v.send("install\n"); talk(v, (r"Enter to go on.*: ", ""), (r"Type yes to start: ", "y")); b.ok("yes 以外では始まらない", "Nothing was changed" in v.until(r"# (\x1b\[K)?", 10))
-    v.send("install\n"); talk(v, (r"Enter to go on.*: ", ""), (r"Type yes to start: ", "yes")); r = v.until(r"type: reboot|install: .*\n", 60); b.ok("全部入れる", "installed" in r, r[-200:] if "installed" not in r else ""); v.until("# "); v.run("sync")
-    v = b.up(b.img); s = v.run("cat /dev/boot"); b.ok("ディスクから起動", "state ok" in s and "skip 0" in s, s.replace("\n", " | ")); b.ok("組がそろう", v.run("ls /bin/desktop /lamella/fonts/sans.ttf /bin/winrun; ls /lamella/boot.bin 2>&1 | head -n 1").count("No such") == 1); v.run("echo keep > /home/k; sync"); b.ok("保存できる", b"KASANE1" in b.img.read_bytes()); b.ok("CD 以外では install を断る", "from the Lamella CD" in v.run("install"))
+    b.ok("start from the CD, with a hint", "running from the CD" in v.out, f"{v.boot_time:.1f} s"); b.ok("memory", True, v.run("free | tail -n 1")); b.ok("state while trying", "state live" in v.run("cat /dev/boot")); b.ok("the disk is not changed", not any(b.img.read_bytes()[:1 << 20]))
+    v.send("install\n"); talk(v, (r"Enter to go on.*: ", "q")); b.ok("can be cancelled", "Nothing was changed" in v.until(r"# (\x1b\[K)?", 10)); b.ok("nothing changes when cancelled", not any(b.img.read_bytes()[:1 << 20]))
+    v.send("install\n"); talk(v, (r"Enter to go on.*: ", ""), (r"Type yes to start: ", "y")); b.ok("does not begin without yes", "Nothing was changed" in v.until(r"# (\x1b\[K)?", 10))
+    v.send("install\n"); talk(v, (r"Enter to go on.*: ", ""), (r"Type yes to start: ", "yes")); r = v.until(r"type: reboot|install: .*\n", 60); b.ok("install everything", "installed" in r, r[-200:] if "installed" not in r else ""); v.until("# "); v.run("sync")
+    v = b.up(b.img); s = v.run("cat /dev/boot"); b.ok("start from the disk", "state ok" in s and "skip 0" in s, s.replace("\n", " | ")); b.ok("all groups are there", v.run("ls /bin/desktop /lamella/fonts/sans.ttf /bin/winrun; ls /lamella/boot.bin 2>&1 | head -n 1").count("No such") == 1); v.run("echo keep > /home/k; sync"); b.ok("files can be saved", b"KASANE1" in b.img.read_bytes()); b.ok("install is refused unless started from a CD", "from the Lamella CD" in v.run("install"))
     v = b.cd(); v.send("install\n"); talk(v, (r"Enter to go on.*: ", "1"), (r"Enter to go on.*: ", "3"), (r"Enter to go on.*: ", ""), (r"Keep the files.*\] ", ""), (r"Type yes to start: ", "yes")); r = v.until(r"type: reboot|install: .*\n", 60); v.until("# ")
-    v = b.up(b.img); b.ok("選んだものだけ入る", "skip 5" in v.run("cat /dev/boot") and v.run("ls /bin/desktop /windows 2>&1").count("No such") == 2 and "sans.ttf" in v.run("ls /lamella/fonts")); b.ok("/home を残して入れ直し", v.run("cat /home/k") == "keep"); b.ok("使うメモリ", True, v.run("free | tail -n 1"))
-    from update import pack, usbimg; u = b.d / "u.img"; u.write_bytes(usbimg.make(pack("9.1", 100))); v = b.up(b.img, ("-device", "qemu-xhci,id=x", "-drive", f"if=none,id=u,format=raw,file={u}", "-device", "usb-storage,drive=u")); b.ok("更新しても", "Ready." in v.run("update -y", 40)); v = b.up(b.img); s = v.run("cat /dev/boot"); b.ok("選ばなかったものは増えない", "9.1" in s.split("this")[1].split("\n")[0] and "skip 5" in s and "No such" in v.run("ls /bin/desktop 2>&1"), s.replace("\n", " | "))
-@group("断る場合と USB メモリ起動")
+    v = b.up(b.img); b.ok("only the chosen groups go in", "skip 5" in v.run("cat /dev/boot") and v.run("ls /bin/desktop /windows 2>&1").count("No such") == 2 and "sans.ttf" in v.run("ls /lamella/fonts")); b.ok("install again and keep /home", v.run("cat /home/k") == "keep"); b.ok("memory in use", True, v.run("free | tail -n 1"))
+    from update import pack, usbimg; u = b.d / "u.img"; u.write_bytes(usbimg.make(pack("9.1", 100))); v = b.up(b.img, ("-device", "qemu-xhci,id=x", "-drive", f"if=none,id=u,format=raw,file={u}", "-device", "usb-storage,drive=u")); b.ok("even after an update", "Ready." in v.run("update -y", 40)); v = b.up(b.img); s = v.run("cat /dev/boot"); b.ok("groups that were left out do not come in", "9.1" in s.split("this")[1].split("\n")[0] and "skip 5" in s and "No such" in v.run("ls /bin/desktop 2>&1"), s.replace("\n", " | "))
+@group("Refusals and starting from a USB stick")
 def refuse(b):
-    v = b.cd(disk=False); b.ok("ディスクなし", "no IDE disk" in v.run("install")); b.disk(40); v = b.cd(); b.ok("小さすぎるディスク", "too small" in v.run("install")); b.disk(80); d = bytearray(b.img.read_bytes()[:512]); d[510:512] = b"\x55\xaa"
+    v = b.cd(disk=False); b.ok("no disk", "no IDE disk" in v.run("install")); b.disk(40); v = b.cd(); b.ok("disk too small", "too small" in v.run("install")); b.disk(80); d = bytearray(b.img.read_bytes()[:512]); d[510:512] = b"\x55\xaa"
     with open(b.img, "r+b") as f: f.write(d)
-    v = b.cd(); v.send("install\n"); r = v.until(r"Enter to go on.*: ", 20); b.ok("中身のあるディスクと知らせる", "has data on it" in r); v.send("q\n"); v.until("# "); b.ok("CD では update を断る", "runs from the CD" in v.run("update")); v.send("install --yes-erase-disk\n"); v.until(r"Copying 4\d%", 40); b.off(); d = b.img.read_bytes(); b.ok("途中で切れたら起動用の印がない", d[510:512] == b"\0\0")
-    v = b.up(ISO, ("-device", "qemu-xhci")); b.ok("ISO をそのままディスクとして起動 (USB メモリに書いた形)", "state live" in v.run("cat /dev/boot"), f"{v.boot_time:.1f} 秒"); v = b.cd(mem=48); b.ok("メモリ 48MB", "state live" in v.run("cat /dev/boot"), v.run("free | tail -n 1"))
+    v = b.cd(); v.send("install\n"); r = v.until(r"Enter to go on.*: ", 20); b.ok("says that the disk has data on it", "has data on it" in r); v.send("q\n"); v.until("# "); b.ok("update is refused on the CD", "runs from the CD" in v.run("update")); v.send("install --yes-erase-disk\n"); v.until(r"Copying 4\d%", 40); b.off(); d = b.img.read_bytes(); b.ok("no boot mark if cut off halfway", d[510:512] == b"\0\0")
+    v = b.up(ISO, ("-device", "qemu-xhci")); b.ok("start the ISO directly as a disk (as if written to a USB stick)", "state live" in v.run("cat /dev/boot"), f"{v.boot_time:.1f} s"); v = b.cd(mem=48); b.ok("48MB of memory", "state live" in v.run("cat /dev/boot"), v.run("free | tail -n 1"))
 @group("VirtualBox")
 def vbox(b):
     from vbox import Box as VB, vb
     v = VB("vboxvga", img=b.img); n = v.name
     try:
-        v.s.close(); vb("controlvm", n, "poweroff"); time.sleep(2); vb("storageattach", n, "--storagectl", "D", "--port", 1, "--device", 0, "--type", "dvddrive", "--medium", ISO); vb("modifyvm", n, "--boot1", "dvd", "--boot2", "disk"); v.start(); v.boot(40); b.ok("CD から起動", "state live" in v.run("cat /dev/boot"), f"{v.boot_time:.1f} 秒"); r = v.run("install --yes-erase-disk", 60); b.ok("入れる", "installed" in r, "" if "installed" in r else r[-300:]); v.run("desktop & sleep 1"); b.ok("CD のままデスクトップ", "0" in v.run("desktop --stat"))
-        vb("controlvm", n, "poweroff"); time.sleep(2); v.s.close(); vb("storageattach", n, "--storagectl", "D", "--port", 1, "--device", 0, "--type", "dvddrive", "--medium", "none"); v.start(); v.boot(40); b.ok("ディスクから起動", "state ok" in v.run("cat /dev/boot")); v.shot(R / "build/tmp-iso.png")
+        v.s.close(); vb("controlvm", n, "poweroff"); time.sleep(2); vb("storageattach", n, "--storagectl", "D", "--port", 1, "--device", 0, "--type", "dvddrive", "--medium", ISO); vb("modifyvm", n, "--boot1", "dvd", "--boot2", "disk"); v.start(); v.boot(40); b.ok("start from the CD", "state live" in v.run("cat /dev/boot"), f"{v.boot_time:.1f} s"); r = v.run("install --yes-erase-disk", 60); b.ok("install it", "installed" in r, "" if "installed" in r else r[-300:]); v.run("desktop & sleep 1"); b.ok("desktop from the CD", "0" in v.run("desktop --stat"))
+        vb("controlvm", n, "poweroff"); time.sleep(2); v.s.close(); vb("storageattach", n, "--storagectl", "D", "--port", 1, "--device", 0, "--type", "dvddrive", "--medium", "none"); v.start(); v.boot(40); b.ok("start from the disk", "state ok" in v.run("cat /dev/boot")); v.shot(R / "build/tmp-iso.png")
     finally: v.close(); vb("closemedium", "dvd", ISO, ok=False)
 T = dict(cd=cd, refuse=refuse, vbox=vbox)
 if __name__ == "__main__":

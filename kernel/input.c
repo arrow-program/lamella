@@ -1,10 +1,10 @@
-// /dev/input: 画面サーバー用の入力。開いている間はキーボードとマウスをここへ流し、文字画面は描かない。閉じる (または落ちる) と元に戻る
+// /dev/input: input for the display server. While it is open, keyboard and mouse go here and the text screen is not drawn. Everything returns when it is closed (or the server crashes)
 #include "k.h"
 struct iev { u16 type,code,mods,btn; i32 x,y; };
 static struct iev q[256]; static u32 qr,qw; int in_open,kmods;
 static int mx,my,btn,absm,pk[4],pn,psz=3; enum { REL, VMMOUSE, VBOX };
 void in_push(int type,int code,int x,int y){
-  if(!in_open) return; struct iev*l=&q[(qw-1)%256]; if(type==IE_MOVE&&qw!=qr&&l->type==IE_MOVE){ l->x=x; l->y=y; return; }   // 読まれていない移動は最後の位置だけ残す
+  if(!in_open) return; struct iev*l=&q[(qw-1)%256]; if(type==IE_MOVE&&qw!=qr&&l->type==IE_MOVE){ l->x=x; l->y=y; return; }   // Of the moves nobody has read, keep only the last position
   if(qw-qr>=256) return; q[qw++%256]=(struct iev){type,code,kmods,btn,x,y}; wakeup(q); poll_wake(); }
 int in_ready(void){ return qr!=qw; }
 i64 in_read(u64 u,u64 n,int nb){
@@ -14,20 +14,20 @@ static void move(int x,int y){ int w,h; gfx_size(&w,&h); x=MAX(0,MIN(x,w-1)); y=
 static void moveabs(u32 x,u32 y){ int w,h; gfx_size(&w,&h); move((u64)(x&0xffff)*w>>16,(u64)(y&0xffff)*h>>16); }
 static void buttons(int b){ int d=b^btn; btn=b; for(int i=1;i<8;i<<=1) if(d&i) in_push(IE_BTN,i,mx,my); }
 
-// ---- VMware 形式の絶対座標 (QEMU が標準で持つ)。窓の中の位置がそのまま届く ----
+// ---- Absolute coordinates in the VMware style (built into QEMU). The position in the window arrives as it is ----
 static u32 vmw(u32 cmd,u32 b,u32*x,u32*y,u32*z){ u32 a=0x564d5868,c=cmd,d=0x5658; __asm__ volatile("inl %%dx,%%eax":"+a"(a),"+b"(b),"+c"(c),"+d"(d)::"rsi","rdi"); if(x) *x=b,*y=c,*z=d; return a; }
 static int vmm_start(void){
   u32 v,c,d; vmw(10,~0u,&v,&c,&d); if(v!=0x564d5868) return 0; vmw(41,0x45414552,0,0,0); u32 s=vmw(40,0,0,0,0); if((s&0xffff)==0||s>>16==0xffff) return 0;
   if(vmw(39,1,0,0,0)!=0x3442554a) return 0; vmw(41,0x53424152,0,0,0); return 1; }
 static void vmm_drain(void){ for(int i=0;i<64;i++){ u32 s=vmw(40,0,0,0,0); if(s>>16==0xffff||(s&0xffff)<4) return; u32 x,y,z,f=vmw(39,4,&x,&y,&z); moveabs(x,y); buttons((f&0x20?1:0)|(f&0x10?2:0)|(f&8?4:0)); if((i8)z) in_push(IE_WHEEL,0,(i8)z,0); } }
 
-// ---- PS/2 マウス ----
+// ---- PS/2 mouse ----
 static int w8(int bit,int want){ for(int i=0;i<20000;i++) if(!!(inb(0x64)&bit)==want) return 1; return 0; }
 static void cmd(u8 c){ w8(2,0); outb(0x64,c); } static int rd(void){ return w8(1,1)?inb(0x60):-1; }
 static int aux(u8 c){ cmd(0xd4); w8(2,0); outb(0x60,c); for(int i=0;i<8;i++){ int s=w8(1,1)?inb(0x64):-1; if(s<0) return -1; int b=inb(0x60); if(s&0x20) return b; } return -1; }
 static void ps2_start(void){
   static int done; if(done||inb(0x64)==0xff) return; done=1; cmd(0xad); while(inb(0x64)&1) inb(0x60); cmd(0xa8); cmd(0x20); int c=rd(); if(c>=0){ cmd(0x60); w8(2,0); outb(0x60,(c|3)&~0x30); }
-  if(aux(0xf6)==0xfa){ static const u8 k[]={0xf3,200,0xf3,100,0xf3,80}; for(int i=0;i<6;i++) aux(k[i]); aux(0xf2); if(rd()==3) psz=4; aux(0xf3); aux(60); aux(0xf4); }   // 決まった順に速さを変えるとホイール付きになる
+  if(aux(0xf6)==0xfa){ static const u8 k[]={0xf3,200,0xf3,100,0xf3,80}; for(int i=0;i<6;i++) aux(k[i]); aux(0xf2); if(rd()==3) psz=4; aux(0xf3); aux(60); aux(0xf4); }   // Changing the rate in a fixed order turns the wheel on
   cmd(0xae); outb(0xa1,inb(0xa1)&~0x10); }
 void mouse_byte(u8 b){
   if(!in_open) return; if(!pn&&!(b&8)) return; pk[pn++]=b; if(pn<psz) return; pn=0; if(absm==VMMOUSE){ vmm_drain(); return; }

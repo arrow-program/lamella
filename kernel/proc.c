@@ -1,11 +1,11 @@
-// プロセス: スケジューラ / fork・clone / exec (ELF, #!, MZ) / wait / シグナル
+// Processes: scheduler / fork, clone / exec (ELF, #!, MZ) / wait / signals
 #include "k.h"
 struct task *current,*tasks; u64 ticks; int poll_chan; static int next_pid=1; static struct task *reap,*init_task;
 static u64 percpu[2]; static struct task boot_task;
 void switch_stack(u64*,u64); void ret_from_fork(void); void syscall_entry(void);
 void sched_init(void){
   current=&boot_task; boot_task.state=RUN; __asm__ volatile("fninit; fxsave (%0)"::"r"(FPU(&boot_task)):"memory");
-  wrmsr(MSR_KGS,(u64)percpu); wrmsr(0xc0000081,0x08ULL<<32); wrmsr(0xc0000082,(u64)syscall_entry); wrmsr(0xc0000084,0x47700);  // IF,DF,TF,AC,NT 等を落とす
+  wrmsr(MSR_KGS,(u64)percpu); wrmsr(0xc0000081,0x08ULL<<32); wrmsr(0xc0000082,(u64)syscall_entry); wrmsr(0xc0000084,0x47700);  // Clears IF,DF,TF,AC,NT and so on
 }
 struct task *find_task(int pid){ for(struct task*t=tasks;t;t=t->next) if(t->pid==pid) return t; return NULL; }
 static void task_free(struct task*t){ for(struct task**p=&tasks;*p;p=&(*p)->next) if(*p==t){ *p=t->next; break; } free_pages(V2P(t->kstack)); kfree(t); }
@@ -34,7 +34,7 @@ int wakeup_n(void*c,int n){ int k=0; for(struct task*t=tasks;t&&k<n;t=t->next) i
 void wakeup(void*c){ wakeup_n(c,1<<30); }
 void poll_wake(void){ wakeup(&poll_chan); }
 
-// ---- シグナル ----
+// ---- Signals ----
 static int dfl_ignore(int s){ return s==SIGCHLD||s==SIGURG||s==SIGWINCH||s==SIGCONT; }
 static int is_stop(int s){ return s==SIGSTOP||s==SIGTSTP||s==SIGTTIN||s==SIGTTOU; }
 int sig_pending(void){ return current->killed||(current->pending&~current->blocked); }
@@ -44,7 +44,7 @@ void send_sig(struct task*t,int s){
   u64 h=t->sig->a[s].handler; if(s!=SIGKILL&&s!=SIGSTOP){ if((h==1||(h==0&&dfl_ignore(s)))&&!(t->blocked&SIGBIT(s))) return; if(t==init_task&&h==0) return; }
   t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))){ t->state=RUN; t->chan=NULL; }
 }
-static void send_proc(struct task*l,int s){ // スレッド群のうち受け取れるものへ
+static void send_proc(struct task*l,int s){ // To a thread of the group that can take it
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE&&!(t->blocked&SIGBIT(s))){ send_sig(t,s); return; }
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE){ send_sig(t,s); return; }
 }
@@ -102,7 +102,7 @@ void sig_deliver(struct regs*r,int sc){
   if(t->has_saved){ t->blocked=t->saved_mask; t->has_saved=0; }
 }
 
-// ---- 終了と wait ----
+// ---- Exit and wait ----
 static void files_put(struct files*f){ if(--f->refs) return; for(int i=0;i<NFD;i++) if(f->fd[i]){ struct file*x=f->fd[i]; f->fd[i]=NULL; file_put(x); } iput(f->cwd); kfree(f); }
 i64 do_futex(u64 u,int op,u32 v,u64 ts,u32 v3); 
 static void vfork_done(struct task*t){ if(t->vforked){ t->vforked=0; wakeup(&t->vforked); } }
@@ -190,21 +190,21 @@ i64 do_execve(struct regs*r,const char*upath,u64 uav,u64 uev){
 again:
   if((e=namei(current->files->cwd,path,1,&i))) goto fail;
   memset(&h,0,sizeof h); if(i->type==T_REG) inode_read(i,&h,0,sizeof h);
-  int mz=h.id[0]=='M'&&h.id[1]=='Z';        // Windows には実行ビットが無いので MZ は不問
+  int mz=h.id[0]=='M'&&h.id[1]=='Z';        // Windows has no execute bit, so MZ files are not checked
   if(i->type!=T_REG||(!mz&&!(i->mode&0111))){ e=-EACCES; goto fail; }
   if(h.id[0]=='#'&&h.id[1]=='!'){
     char l[256]={0},*p=l+2,*x,*arg=NULL; if(++depth>4){ e=-ELOOP; goto fail; } inode_read(i,l,0,255); while(*p==' ') p++; x=p; while(*p&&*p!='\n'&&*p!=' ') p++;
     if(*p==' '){ *p++=0; while(*p==' ') p++; if(*p&&*p!='\n') arg=p; while(*p&&*p!='\n') p++; } *p=0;
     arg_shift(&a); if((e=arg_prepend(&a,path))||(arg&&(e=arg_prepend(&a,arg)))||(e=arg_prepend(&a,x))) goto fail; strcpy(path,x); iput(i); i=NULL; goto again;
   }
-  if(mz){           // Windows の実行ファイルは互換層に渡す
+  if(mz){           // Windows programs are passed to the compatibility layer
     if(++depth>4){ e=-ENOEXEC; goto fail; } arg_shift(&a); if((e=arg_prepend(&a,path))||(e=arg_prepend(&a,"winrun"))) goto fail; strcpy(path,"/bin/winrun"); iput(i); i=NULL; goto again;
   }
   m=mm_new(); if(!m){ e=-ENOMEM; goto fail; } u64 phva=0,end=0; interp[0]=0; i64 bias=load_elf(m,i,&h,0x555555554000ULL,&phva,&end,interp); if(bias<0){ e=bias; goto fail; }
   u64 entry=h.entry+bias,start=entry,ibase=0;
   if(interp[0]){ struct ehdr lh; memset(&lh,0,sizeof lh); if((e=namei(root,interp,1,&li))) goto fail; inode_read(li,&lh,0,sizeof lh); i64 b=load_elf(m,li,&lh,0x7f0000000000ULL,NULL,NULL,NULL); if(b<0){ e=b; goto fail; } ibase=b; start=lh.entry+b; }
   m->brk0=m->brk=end; u64 top=UTOP-0x1000; i64 q=mm_map(m,top-0x800000,0x800000,PROT_R|PROT_W,MAP_PRIVATE|MAP_FIXED,NULL,0,0); if(q<0){ e=q; goto fail; }
-  // ここから後戻りしない: 他スレッドを止め、新しい空間へ
+  // No way back from here: stop the other threads and move to a new address space
   for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==current->tgid&&t->state!=ZOMBIE){ t->killed=1; t->state=RUN; t->chan=NULL; }
   while(current->leader==current&&current->live>1){ current->state=RUN; schedule(); }
   struct mm*old=current->mm; current->mm=m; mm_switch(m); if(old) mm_put(old); m=NULL; vfork_done(current); current->clear_tid=0;

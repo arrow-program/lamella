@@ -1,6 +1,6 @@
-// ファイルシステム: フォルダーの木 + /dev + /proc + パイプ。ファイルの中身と保存は kernel/disk.c
+// File system: the folder tree + /dev + /proc + pipes. File contents and saving are in kernel/disk.c
 #include "k.h"
-struct inode *root; static u64 inum=1; static int building=1;   // building: OS 本体の中身を並べている間
+struct inode *root; static u64 inum=1; static int building=1;   // building: while the contents of the system are being listed
 struct inode *inode_new(int type,u32 mode){
   struct inode*i=kmalloc(sizeof*i); if(!i) return NULL; i->type=type; i->mode=mode|type<<12; i->refs=1; i->num=++inum; i->mtime=wall_ns(); i->seq=2; return i;
 }
@@ -10,7 +10,7 @@ void iput(struct inode*i){
   inode_free(i); if(i->link) kfree(i->link); kfree(i);
 }
 
-// ---- ディレクトリ ----
+// ---- Directories ----
 int dir_add(struct inode*d,const char*n,struct inode*i){
   if(!d->nlink) return -ENOENT; int r; if(!building&&d->vol!=i->vol&&(r=fs_move(i,d->vol))) return r;
   struct dentry*e=kmalloc(sizeof*e+strlen(n)+1); if(!e) return -ENOMEM; strcpy(e->name,n); e->ino=iget(i); e->seq=++d->seq; e->sys=building;
@@ -18,13 +18,13 @@ int dir_add(struct inode*d,const char*n,struct inode*i){
 }
 int dir_del(struct inode*d,const char*n){
   struct dentry*b=NULL; for(struct dentry*e=d->kids;e;b=e,e=e->next) if(!strcmp(e->name,n)){
-    if(e->sys&&!building&&!e->ino->vol){ struct gone*g=kmalloc(sizeof*g+strlen(n)+1); if(!g) return -ENOMEM; strcpy(g->name,n); g->next=d->gone; d->gone=g; }   // OS のファイルを消したことを覚える
+    if(e->sys&&!building&&!e->ino->vol){ struct gone*g=kmalloc(sizeof*g+strlen(n)+1); if(!g) return -ENOMEM; strcpy(g->name,n); g->next=d->gone; d->gone=g; }   // Remember that a system file was deleted
     if(b) b->next=e->next; else d->kids=e->next; if(d->last==e) d->last=b; fs_touch(e->ino); struct inode*i=e->ino; i->nlink--; if(i->type==T_DIR){ i->parent=NULL; if(i->refs==1) while(i->kids){ i->kids->sys=0; struct inode*k=i->kids->ino; if(k->type==T_DIR&&k->kids){ struct dentry*x=i->kids; i->kids=x->next; k->parent=NULL; if(i->last==x) i->last=NULL; x->next=NULL; struct dentry*t=k->kids; while(t->next) t=t->next; t->next=i->kids; if(!i->last) i->last=t; i->kids=k->kids; k->kids=k->last=NULL; k->nlink--; iput(k); kfree(x); } else dir_del(i,i->kids->name); } }
     iput(i); kfree(e); d->mtime=wall_ns(); return 0; }
   return -ENOENT;
 }
 
-// ---- /proc: 開いた時に中身を作る。proc=1 が /proc 直下, 2 が /proc/PID, 10 以上がファイル ----
+// ---- /proc: contents are made when opened. proc=1 is /proc itself, 2 is /proc/PID, 10 and up are files ----
 static const struct { const char*n; int k; } pr[]={{"meminfo",10},{"uptime",11},{"version",12},{"mounts",13},{"cpuinfo",14},{"loadavg",15},{"stat",16},{"filesystems",17},{NULL,0}},
   pp[]={{"stat",20},{"status",21},{"cmdline",22},{"maps",23},{"comm",24},{"statm",25},{NULL,0}};
 static struct inode *pnode(int type,int proc,int pid){ struct inode*i=inode_new(type,type==T_DIR?0555:type==T_LNK?0777:0444); if(i){ i->proc=proc; i->pid=pid; i->nlink=1; i->num=0x10000000ULL+pid*256+proc; } return i; }
@@ -61,14 +61,14 @@ static int proc_text(struct inode*i,char*b,int max){
   }
   return -EINVAL;
 }
-// 見つかれば参照を 1 つ増やして返す
+// If found, adds one reference and returns it
 struct inode *dir_find(struct inode*d,const char*n){
   if(d->proc) return proc_find(d,n);
   for(struct dentry*e=d->kids;e;e=e->next) if(!strcmp(e->name,n)) return iget(e->ino);
   return NULL;
 }
 
-// ---- パス解決 ----
+// ---- Resolving paths ----
 static int walk_path(struct inode*base,const char*path,int follow,struct inode**out,struct inode**par,char*last){
   char*buf=kmalloc(8192); if(!buf) return -ENOMEM; char*p=buf; int links=0,r=0; if(strlen(path)>=4096){ kfree(buf); return -ENAMETOOLONG; }
   strcpy(buf,path); struct inode*cur=iget(*p=='/'?root:base); if(!*p){ r=-ENOENT; goto err; }
@@ -107,7 +107,7 @@ int inode_path(struct inode*d,char*out,int max){
   if(e==4095) t[--e]='/'; int l=4096-e; if(l>max){ kfree(t); return -ERANGE; } memcpy(out,t+e,l); kfree(t); return l;
 }
 
-// ---- 開いているファイル ----
+// ---- Open files ----
 struct file *file_new(void){ struct file*f=kmalloc(sizeof*f); if(f) f->refs=1; return f; }
 void file_put(struct file*f){
   if(!f||--f->refs) return;
@@ -120,7 +120,7 @@ enum { O_CREAT=0100, O_EXCL=0200, O_TRUNC=01000, O_APPEND=02000, O_NONBLOCK=0400
 i64 sys_socket(int fam,int type,int proto){
   if(fam!=2) return -EAFNOSUPPORT; int e=0; struct sock*s=sock_new(type&15,proto,&e); if(!s) return e; struct file*f=file_new(); struct inode*i=inode_new(T_SOCK,0777); if(!f||!i){ sock_close(s); if(f) kfree(f); iput(i); return -ENOMEM; }
   i->dev=DEV_SOCK; f->ino=i; f->sk=s; f->flags=2|(type&O_NONBLOCK); int fd=fd_alloc(f,!!(type&O_CLOEXEC)); if(fd<0) file_put(f); return fd; }
-// 名前付きパイプ。f->wr: 0=読む 1=書く 2=両方。相手が開くまで待つ (O_NONBLOCK なら待たない)
+// Named pipe. f->wr: 0=read 1=write 2=both. Waits for the other side to open it (not with O_NONBLOCK)
 static int fifo_open(struct file*f){
   struct inode*i=f->ino; struct pipe*p=i->pipe; int m=f->flags&3;
   if(m==1&&(f->flags&O_NONBLOCK)&&(!p||!p->readers)) return -ENXIO;
@@ -172,13 +172,13 @@ static i64 pipe_write(struct file*f,u64 u,u64 n){
   }
   return k;
 }
-// セクタ単位の装置を、バイト単位のファイルとして読む
+// Reads a device that works in sectors as a file of bytes
 static i64 blk_read(int(*rd)(u32,void*,u32),u32 secs,u64 u,u64 n,u64 pos){
   u64 end=(u64)secs*512,k=0; if(pos>=end) return 0; n=MIN(n,end-pos); u8*b=kmalloc(65536); if(!b) return -ENOMEM; i64 r=0;
   while(k<n){ u64 a=pos+k; u32 o=a&511,m=MIN(n-k,65536-o); if((r=rd(a>>9,b,(o+m+511)/512))) break; if(copy_to_user(u+k,b+o,m)){ r=-EFAULT; break; } k+=m; }
   kfree(b); return k?(i64)k:r; }
-static int rd_live(u32 l,void*b,u32 n){ struct uhdr*h=BOOTHDR; u8*k=P2V(BOOT->initrd+h->isecs*512ULL),*i=P2V(BOOT->initrd); for(u8*o=b;n--;l++,o+=512) memcpy(o,!l?(u8*)h:l<=h->ksecs?k+(l-1)*512ULL:i+(l-1-h->ksecs)*512ULL,512); return 0; }   // CD から読んだ OS 本体 (メモリにある)
-static int wr_hda(u32 l,void*b,u32 n){ return l>=hda_secs||n>hda_secs-l?-ENOSPC:disk_rw(l,b,n,1); } static int wr_slot(u32 l,void*b,u32 n){ struct uhdr*h=b; if(!l&&!memcmp(h->magic,"LAMUPD1",8)&&h->fs<1) return -EPERM; /* 保存の形を知らない古い版は入れない */ return slot_rw(l,b,n,1); }
+static int rd_live(u32 l,void*b,u32 n){ struct uhdr*h=BOOTHDR; u8*k=P2V(BOOT->initrd+h->isecs*512ULL),*i=P2V(BOOT->initrd); for(u8*o=b;n--;l++,o+=512) memcpy(o,!l?(u8*)h:l<=h->ksecs?k+(l-1)*512ULL:i+(l-1-h->ksecs)*512ULL,512); return 0; }   // The system read from the CD (it is in memory)
+static int wr_hda(u32 l,void*b,u32 n){ return l>=hda_secs||n>hda_secs-l?-ENOSPC:disk_rw(l,b,n,1); } static int wr_slot(u32 l,void*b,u32 n){ struct uhdr*h=b; if(!l&&!memcmp(h->magic,"LAMUPD1",8)&&h->fs<1) return -EPERM; /* do not install an old version that does not know the save format */ return slot_rw(l,b,n,1); }
 static int rd_slot(u32 l,void*b,u32 n){ return slot_rw(l,b,n,0); }
 static i64 blk_write(int(*wr)(u32,void*,u32),u64 u,u64 n,u64 pos){ if((pos|n)&511) return -EINVAL; u8*b=kmalloc(65536); if(!b) return -ENOMEM; u64 k=0; i64 r=0; while(k<n){ u32 m=MIN(n-k,65536); if(copy_from_user(b,u+k,m)){ r=-EFAULT; break; } if((r=wr((pos+k)>>9,b,m/512))) break; k+=m; } kfree(b); return k?(i64)k:r; }
 i64 file_read(struct file*f,u64 u,u64 n,i64 off){
@@ -189,7 +189,7 @@ i64 file_read(struct file*f,u64 u,u64 n,i64 off){
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_read(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
   case DEV_DISPLAY: { char b[80]; u64 l=gfx_info(b,80); if(f->pos>=l) return 0; n=MIN(n,l-f->pos); if(copy_to_user(u,b+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
   case DEV_BOOT: { char b[160]; u64 l=boot_info(b,160); if(f->pos>=l) return 0; n=MIN(n,l-f->pos); if(copy_to_user(u,b+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
-  case DEV_USB: { u32 s; while((s=usb_seq|0x80000000)==f->pos){ if(f->flags&O_NONBLOCK) return -EAGAIN; if(sleep_on(&usb_seq,0)==-EINTR) return -ERESTART; } f->pos=s; return n&&copy_to_user(u,"\n",1)?-EFAULT:(i64)MIN(n,1); }   // 抜き差しがあるまで待つ
+  case DEV_USB: { u32 s; while((s=usb_seq|0x80000000)==f->pos){ if(f->flags&O_NONBLOCK) return -EAGAIN; if(sleep_on(&usb_seq,0)==-EINTR) return -ERESTART; } f->pos=s; return n&&copy_to_user(u,"\n",1)?-EFAULT:(i64)MIN(n,1); }   // Wait until something is plugged in or pulled out
   case DEV_SLOT: case DEV_USB0: case DEV_HDB: case DEV_HDA: case DEV_LIVE: { u64 p=off>=0?(u64)off:f->pos; i64 r=i->dev==DEV_SLOT?blk_read(rd_slot,BOOT->slot_secs,u,n,p):i->dev==DEV_USB0?blk_read(usb_read,usb_secs,u,n,p):i->dev==DEV_HDB?blk_read(hdb_read,hdb_secs,u,n,p):i->dev==DEV_HDA?blk_read(hda_read,hda_secs,u,n,p):blk_read(rd_live,1+BOOTHDR->ksecs+BOOTHDR->isecs,u,n,p); if(off<0&&r>0) f->pos+=r; return r; }
   case DEV_KEYMAP: { const char*m=keymap_jp?"jp\n":"us\n"; if(f->pos>=3) return 0; n=MIN(n,3-f->pos); if(copy_to_user(u,m+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
   case DEV_RANDOM: for(u64 k=0;k<n;){ u8 b[256]; u64 m=MIN(n-k,256); krand(b,m); if(copy_to_user(u+k,b,m)) return -EFAULT; k+=m; } return n;
@@ -209,13 +209,13 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   struct inode*i=f->ino; if(n>0x7ffff000) n=0x7ffff000;
   switch(i->dev){ case DEV_NULL: case DEV_ZERO: case DEV_RANDOM: return n; case DEV_FULL: return -ENOSPC; case DEV_PTMX: return ptmx_write(f->tty,u,n);
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_write(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
-  case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=strncmp(b,"auto",4)?0:gfx_hint(v,v+1); if(!e) e=con_mode(v[0],v[1]); return e?e:(i64)n; }   // auto: 窓の大きさに合わせる
+  case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=strncmp(b,"auto",4)?0:gfx_hint(v,v+1); if(!e) e=con_mode(v[0],v[1]); return e?e:(i64)n; }   // auto: fit the size of the window
   case DEV_BOOTLOG: { char b[64]={0}; if(copy_from_user(b,u,MIN(n,63))) return -EFAULT; int e=boot_say(b); return e?e:(i64)n; }
   case DEV_BOOT: { char b[16]={0}; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; int e=boot_cmd(b); return e?e:(i64)n; }
   case DEV_SOCK: return sock_rw(f->sk,u,n,f->flags&O_NONBLOCK,1);
   case DEV_NET: { char b[96]={0}; if(copy_from_user(b,u,MIN(n,95))) return -EFAULT; int e=net_cmd(b); return e?e:(i64)n; } case DEV_RESOLV: case DEV_NETMON: case DEV_NETCON: case DEV_CHANGES: return -EACCES;
   case DEV_DISK: { char b[16]={0}; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; int e=fs_cmd(b); return e?e:(i64)n; }
-  case DEV_HDA: if(!(BOOT->flags&BF_LIVE)) return -EACCES; /* 動いているディスクは直接書けない */ __attribute__((fallthrough));
+  case DEV_HDA: if(!(BOOT->flags&BF_LIVE)) return -EACCES; /* a disk in use cannot be written directly */ __attribute__((fallthrough));
   case DEV_SLOT: { i64 r=blk_write(i->dev==DEV_HDA?wr_hda:wr_slot,u,n,off>=0?(u64)off:f->pos); if(off<0&&r>0) f->pos+=r; return r; } case DEV_USB: case DEV_USB0: case DEV_HDB: case DEV_LIVE: return -EBADF;
   case DEV_KEYMAP: { char b[2]={0}; if(n&&copy_from_user(b,u,1)) return -EFAULT; if(*b=='j') keymap_jp=1; else if(*b=='u') keymap_jp=0; return n; } }
   u8*b=kmalloc(4096); if(!b) return -ENOMEM; if(off<0&&(f->flags&O_APPEND)) f->pos=i->size; u64 pos=off>=0?(u64)off:f->pos,k=0; i64 r=0;
@@ -244,21 +244,21 @@ i64 sys_getdents(struct file*f,u64 u,u64 n){
 out: return k?(i64)k:r;
 }
 
-// ---- 初期ツリー ----
-static struct inode *mkdirs(const char*path){      // 参照は木が持つものを借りる
+// ---- The first tree ----
+static struct inode *mkdirs(const char*path){      // Borrows the reference that the tree holds
   struct inode*d=root; char n[256];
   while(*path){ while(*path=='/') path++; if(!*path) break; int k=0; while(*path&&*path!='/') n[k++]=*path++; n[k]=0; if(!strcmp(n,".")) continue;
     struct inode*c=dir_find(d,n); if(!c){ c=inode_new(T_DIR,0755); dir_add(d,n,c); } iput(c); d=c; }
   return d;
 }
-void put_file(const char*path,int type,u32 mode,const char*link){   // 参照は木が持つ
+void put_file(const char*path,int type,u32 mode,const char*link){   // The tree holds the reference
   char dir[1400]; strcpy(dir,path); int l=strlen(dir); while(l&&dir[l-1]=='/') dir[--l]=0; int s=l; while(s&&dir[s-1]!='/') s--;
   if(type==T_DIR){ struct inode*d=mkdirs(dir); d->mode=mode|T_DIR<<12; return; }
   char name[256]; strcpy(name,dir+s); dir[s]=0; struct inode*d=mkdirs(dir); dir_del(d,name);
   struct inode*i=inode_new(type,mode); if(!i) return; if(link){ i->link=kmalloc(strlen(link)+1); strcpy(i->link,link); i->size=strlen(link); } dir_add(d,name,i); iput(i);
 }
 static u64 oct(const u8*s,int n){ u64 v=0; for(;n--&&*s;s++) if(*s>='0'&&*s<='7') v=v*8+*s-'0'; return v; }
-int fs_load_tar(u8*t,u64 n,u32 lba){ int cnt=0;   // lba: ディスクのどこにあるか (0 ならメモリの t をそのまま使う)。中身は使うときに読む
+int fs_load_tar(u8*t,u64 n,u32 lba){ int cnt=0;   // lba: where it is on the disk (0: use t in memory as it is). The contents are read when used
   for(u64 o=0;o+512<=n&&t[o];){ u8*h=t+o; u64 sz=oct(h+124,12); char nm[260]={0}; if(h[345]){ memcpy(nm,h+345,155); int l=strlen(nm); nm[l]='/'; memcpy(nm+l+1,h,100); } else memcpy(nm,h,100);
     char lk[101]={0}; memcpy(lk,h+157,100); u32 m=oct(h+100,8)&07777; struct inode*i;
     cnt++; if(h[156]=='5') put_file(nm,T_DIR,m,NULL); else if(h[156]=='2') put_file(nm,T_LNK,0777,lk);

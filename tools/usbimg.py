@@ -1,8 +1,8 @@
-"""更新ファイルを入れた USB メモリの中身 (ディスクイメージ) を作る。QEMU / UTM / VirtualBox に「USB のディスク」としてつなげる
+"""Makes the contents of a USB stick (a disk image) with the update file on it. Connect it to QEMU / UTM / VirtualBox as a USB disk
   python tools/usbimg.py [build/lamella.upd] [build/usb-update.img] [fat16|fat32|exfat]"""
 import pathlib, struct, sys
 def make(data, kind="fat16", name="LAMELLA UPD", part=True, frag=False, gpt=False):
-    """frag=True: ファイルを飛び飛びに置く (試験用)"""
+    """frag=True: scatter the file over the disk (for tests)"""
     P = 2048 if part else 0; lfn = "lamella.upd"
     if kind == "exfat":
         cs = 4096; n = (len(data) + cs - 1) // cs; ncl = max(n * 2 + 64, 2048); fl = ((ncl + 2) * 4 + 511) // 512; heap = (24 + fl + 7) // 8 * 8; tot = heap + ncl * 8

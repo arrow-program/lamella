@@ -1,4 +1,4 @@
-// 乱数: ChaCha20。種は CPU の乱数命令 (あれば) と、時刻・割り込みの細かいずれ。使うたびに鍵を作り直すので、後から前の値は分からない
+// Random numbers: ChaCha20. The seed comes from the random instruction of the CPU (if any) and small variations in the timing of interrupts. The key is remade after every use, so earlier values cannot be worked out later
 #include "k.h"
 static u32 key[8]; static u64 pool[4]; static int pi;
 static u32 rl(u32 x,int n){ return x<<n|x>>(32-n); }

@@ -1,6 +1,6 @@
-// 画面表示: 端末 (dev.c) が書いた文字の表 cells と、画面に出ている shown を比べ、違うマスだけ描く。
-// 表示先は VGA 文字画面 / DISPI (bochs-display, QEMU 標準 VGA, VirtualBox: フレームバッファ直書き) / virtio-gpu (メモリに描いて転送) から自動で選ぶ。
-// VirtualBox と virtio-gpu では、ウィンドウの大きさの変化を受け取って解像度を合わせる (gfx_want)
+// Display: compares the table of characters written by the terminal (dev.c), cells, with shown, which is on the screen, and draws only the cells that differ.
+// The output is chosen automatically: VGA text / DISPI (bochs-display, QEMU standard VGA, VirtualBox: straight to the frame buffer) / virtio-gpu (draw in memory, then transfer).
+// On VirtualBox and virtio-gpu, hears about changes of the window size and adapts the resolution (gfx_want)
 #include "k.h"
 #include "vt.h"
 #include "font.h"
@@ -16,24 +16,24 @@ static void outl(u16 p,u32 v){ __asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
 static u32 pr(u32 d,int o){ outl(0xcf8,0x80000000|d<<8|(o&0xfc)); return inl(0xcfc)>>(o&3)*8; }
 static void pw(u32 d,int o,u32 v){ outl(0xcf8,0x80000000|d<<8|(o&0xfc)); outl(0xcfc,v); }
 static u64 bar(u32 d,int n){ u32 v=pr(d,16+n*4); if(v&1) return 0; u64 a=v&~15u; if((v&6)==4) a|=(u64)pr(d,20+n*4)<<32; return a; }
-// 装置のメモリをカーネルから見えるようにする。4GB 未満は最初から見えている (stage2 が用意)
+// Makes device memory visible to the kernel. Below 4GB it is visible from the start (set up by stage2)
 static void *mapio(u64 pa,u64 len){
   if(!pa) return NULL; for(u64 a=pa&~0x1fffffULL;a<pa+len;a+=0x200000){ if(a<1ULL<<32) continue; if(a>>46) return NULL; u64 va=PHYS+a,*t=P2V(0x70000);
     for(int s=39;s>21;s-=9){ u64*e=&t[va>>s&511]; if(!(*e&1)){ u64 p=alloc_page(); if(!p) return NULL; *e=p|3; } t=P2V(*e&0xffffffffff000ULL); } t[va>>21&511]=a|0x9b; }
   setcr3(0x70000); return P2V(pa); }
 
-// ---- bochs-display / QEMU 標準 VGA ----
+// ---- bochs-display / QEMU standard VGA ----
 static u32 bochs_dev=~0u,vbox_dev=~0u; static volatile u16*vbe;
 static u16 vr(int i){ if(vbe) return vbe[i]; outw(0x1ce,i); return inw(0x1cf); }
 static void vw(int i,u16 v){ if(vbe) vbe[i]=v; else { outw(0x1ce,i); outw(0x1cf,v); } }
 u32 pci_r(u32 d,int o){ return pr(d,o); } void pci_w(u32 d,int o,u32 v){ pw(d,o,v); } u64 pci_bar(u32 d,int n){ return bar(d,n); }
-void*pci_map(u64 a,u64 n){ u64 c; __asm__ volatile("mov %%cr3,%0":"=r"(c)); void*p=mapio(a,n); setcr3(c); return p; }   // プロセスの途中から呼んでも、見えているメモリを変えない
+void*pci_map(u64 a,u64 n){ u64 c; __asm__ volatile("mov %%cr3,%0":"=r"(c)); void*p=mapio(a,n); setcr3(c); return p; }   // Does not change the visible memory even when called from the middle of a process
 static u64 barsize(u32 d,int n){ int o=16+n*4; u32 v=pr(d,o); pw(d,o,~0u); u32 s=pr(d,o)&~15u; pw(d,o,v); return s?(u32)-s:0; }
 static u64 vram; static int fbbar; static u32 vmm_dev=~0u;
 static int bochs_init(void){
   u32 d=bochs_dev!=~0u?bochs_dev:vbox_dev; if(d==~0u) return -ENODEV;
   if(!vram){ u32 c=pr(d,4)&0xffff; pw(d,4,c&~3u); fbbar=bar(d,0)?0:1; vram=barsize(d,fbbar); pw(d,4,c|3); u8*m; if(d==bochs_dev&&(m=mapio(bar(d,2),4096))) vbe=(void*)(m+0x500); if((vr(0)&0xfff0)!=0xb0c0){ vram=0; vbe=NULL; return -EIO; }
-    if(d==bochs_dev) vram=MIN(vram,(u64)vr(10)*65536); else if(vmm_dev!=~0u){ u32 n=inl(0x1cf); if(n>=1<<20) vram=MIN(vram,n); } }   // VirtualBox は 32bit で読むと画面メモリの量を返す
+    if(d==bochs_dev) vram=MIN(vram,(u64)vr(10)*65536); else if(vmm_dev!=~0u){ u32 n=inl(0x1cf); if(n>=1<<20) vram=MIN(vram,n); } }   // VirtualBox returns the amount of video memory on a 32-bit read
   return 0; }
 static int bochs_set(int w,int h){
   int e=bochs_init(); if(e) return e; u32 d=bochs_dev!=~0u?bochs_dev:vbox_dev; if((u64)w*h*4>vram) return -EINVAL; u32*f=mapio(bar(d,fbbar),(u64)w*h*4); if(!f) return -EIO; int ow=vr(1),oh=vr(2),on=vr(4);
@@ -43,7 +43,7 @@ static int bochs_set(int w,int h){
 // ---- virtio-gpu ----
 static u32 vg_dev=~0u; static volatile u8*vc; static volatile u16*vn; static u8*vq; static u16 vidx; static int vqn; static u32 res; static u64 vfb,vfbn; static volatile u32*vcfg;
 struct vh { u32 type,flags; u64 fence; u32 ctx,ring; };
-static int vcmd(void*q,int qn,void*a,int an){ // 要求を 1 つ送り、終わるまで待つ。q/a は vq のページ内
+static int vcmd(void*q,int qn,void*a,int an){ // Sends one request and waits for it to finish. q/a are inside the page of vq
   struct { u64 a; u32 l; u16 f,n; } *d=(void*)vq; u16*av=(u16*)(vq+256); volatile u16*us=(void*)(vq+512); d[0].a=V2P(q); d[0].l=qn; d[0].f=1; d[0].n=1; d[1].a=V2P(a); d[1].l=an; d[1].f=2;
   *(volatile u32*)a=0; av[2+vidx%vqn]=0; __asm__ volatile("mfence"); *(volatile u16*)&av[1]=++vidx; __asm__ volatile("mfence"); *vn=0; for(u64 i=0;i<200000000;i++){ if(us[1]==vidx){ u32 t=*(volatile u32*)a; return t>=0x1100&&t<0x1200?0:-EIO; } __asm__ volatile("pause"); } return -EIO; }
 #define VREQ (vq+1024)
@@ -64,29 +64,29 @@ static int vgpu_set(int w,int h){
   if(e){ vsend(0x102,(u32[2]){id,0},8); free_range(p,pn); return e; } if(vfb){ vsend(0x102,(u32[2]){res,0},8); free_range(vfb,vfbn); } vfb=p; vfbn=pn; res=id; fb=P2V(p); return 0; }
 static void vgpu_push(int x,int y,int w,int h){ struct { u32 r[4]; u64 off; u32 id,z; } t={{x,y,w,h},((u64)y*W+x)*4,res,0}; vsend(0x105,&t,32); u32 f[6]={x,y,w,h,res,0}; vsend(0x104,f,24); }
 
-// ---- VirtualBox のゲスト連携装置 (VMMDev): ウィンドウの大きさの通知だけを使う ----
+// ---- VirtualBox guest device (VMMDev): used only to hear about the size of the window ----
 static u32*vmm; static volatile u8*vmm_mem; static u16 vmm_port;
 static int vmm_req(u32 type,int n){ vmm[0]=24+n; vmm[1]=0x10001; vmm[2]=type; vmm[3]=~0u; vmm[4]=vmm[5]=0; __asm__ volatile("":::"memory"); outl(vmm_port,V2P(vmm)); __asm__ volatile("":::"memory"); return (int)vmm[3]<0?-EIO:0; }
 static void vmm_init(void){
   if(vmm_dev==~0u) return; pw(vmm_dev,4,(pr(vmm_dev,4)&0xffff)|7); u32 io=pr(vmm_dev,16); volatile u8*m=mapio(bar(vmm_dev,1),4096); u64 p; if(!(io&1)||!m||!(p=alloc_page())) return; vmm=P2V(p); vmm_port=io&~3u;
-  vmm[6]=0x10004; vmm[7]=0x100; if(vmm_req(50,8)) return;                   // ゲスト側の部品がいると名乗る
-  vmm[6]=20; vmm[7]=50; vmm[8]=0; vmm_req(59,12);                           // 「ゲストのドライバーが動作中」
-  vmm[6]=0x204; vmm[7]=0; if(vmm_req(42,8)) return; vmm[6]=4; vmm[7]=0; if(vmm_req(56,8)) return; vmm_mem=m; }   // 大きさの通知を受け取る / 解像度を変えられると伝える
+  vmm[6]=0x10004; vmm[7]=0x100; if(vmm_req(50,8)) return;                   // Say that guest software is present
+  vmm[6]=20; vmm[7]=50; vmm[8]=0; vmm_req(59,12);                           // "the guest driver is running"
+  vmm[6]=0x204; vmm[7]=0; if(vmm_req(42,8)) return; vmm[6]=4; vmm[7]=0; if(vmm_req(56,8)) return; vmm_mem=m; }   // Receive size changes / say that the resolution can be changed
 static u32 vev; static void vmm_events(void){ if(!vmm_mem||!vmm_mem[8]) return; vmm[6]=0; if(!vmm_req(41,4)) vev|=vmm[6]; }
-// マウスの位置を窓の中の絶対座標でもらう (0..65535)
+// Get the mouse position as absolute coordinates in the window (0..65535)
 int vbox_mouse_on(int on){ if(!vmm_mem) return 0; vmm[6]=on?0x11:0; vmm[7]=vmm[8]=0; return !vmm_req(2,12); }
 int vbox_mouse(u32*x,u32*y,int force){ vmm_events(); if(!(vev&0x200)&&!force) return 0; vev&=~0x200u; vmm[6]=vmm[7]=vmm[8]=0; if(vmm_req(1,12)||!(vmm[6]&2)) return 0; *x=vmm[7]; *y=vmm[8]; return 1; }
-static int hw,hh; static int hint(u32 x,u32 y){ if(x<64||y<64||x>16384||y>16384) return 0; u64 lim=vmm_mem?vram:MAXW*MAXH*4; while(x>MAXW||y>MAXH||(u64)x*y*4>lim) x=x*15/16,y=y*15/16; hw=MAX(x,320)&~7u; hh=MAX(y,200); return 1; }   // 出せる大きさに直して覚える
-// 望まれている大きさが変わっていたら 1 を返す
+static int hw,hh; static int hint(u32 x,u32 y){ if(x<64||y<64||x>16384||y>16384) return 0; u64 lim=vmm_mem?vram:MAXW*MAXH*4; while(x>MAXW||y>MAXH||(u64)x*y*4>lim) x=x*15/16,y=y*15/16; hw=MAX(x,320)&~7u; hh=MAX(y,200); return 1; }   // Round to a size that can be shown, and remember it
+// Returns 1 if the wanted size has changed
 int gfx_want(int*w,int*h){
   u32 x=0,y=0;
   if(vmm_mem){ vmm_events(); if(!(vev&4)) return 0; vev&=~4u; vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(vmm_req(51,16)) return 0; x=vmm[6]; y=vmm[7]; }
   else if(vcfg&&!(ticks&7)&&(vcfg[0]&1)){ vcfg[1]=1; struct vh*q=(void*)VREQ; memset(q,0,24); q->type=0x100; if(vcmd(q,24,VANS,408)) return 0; u32*r=(u32*)(VANS+24); if(!r[4]) return 0; x=r[2]; y=r[3]; }
   if(!hint(x,y)||(mode!=TEXT&&hw==W&&hh==H)) return 0; *w=hw; *h=hh; return 1; }
-// 今の窓の大きさ。VirtualBox は、同じ大きさを 2 度は知らせず、最大化したまま起動したときも知らせないので、最後に聞いたものを覚えておく
+// Current size of the window. VirtualBox never reports the same size twice, nor when started maximized, so remember the last one it told us
 int gfx_hint(int*w,int*h){ if(vmm_mem){ vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(!vmm_req(51,16)) hint(vmm[6],vmm[7]); } *w=hw; *h=hh; return hw?0:-ENXIO; }
 
-// ---- 描画 ----
+// ---- Drawing ----
 static void drawcell(int i,u16 c,int cur){
   u32 fg=pal[c>>8&15],bg=pal[c>>12&7]; int ch=c&255; static const u8 none[16]; const u8*g=ch>=33&&ch<127?glyph[ch-32]:none; u64 t[4]={bg|(u64)bg<<32,bg|(u64)fg<<32,fg|(u64)bg<<32,fg|(u64)fg<<32};
   u64*p=(u64*)(fb+(u64)(i/cols*16)*W+i%cols*8); for(int y=0;y<16;y++,p=(u64*)((u32*)p+W)){ int b=cur&&y>=14?255:g[y]; p[0]=t[b>>6]; p[1]=t[b>>4&3]; p[2]=t[b>>2&3]; p[3]=t[b&3]; } }
@@ -105,7 +105,7 @@ int gfx_mode(int w,int h){ if(w<320||h<200||w>MAXW||h>MAXH||(w&7)) return -EINVA
 void gfx_size(int*w,int*h){ int g=mode==BOCHS||mode==VGPU; *w=g?W:0; *h=g?H:0; }
 int gfx_get(struct gfx*g){ g->fb=fb; g->w=W; g->h=H; return mode==TEXT?0:mode==NONE?-1:1; } void gfx_push(int x,int y,int w,int h){ if(mode==VGPU&&w>0&&h>0) vgpu_push(x,y,w,h); } const u8*gfx_glyph(int c){ return glyph[c>32&&c<127?c-32:0]; }
 void gfx_redraw(void){ if(mode==BOCHS||mode==VGPU){ memset(fb,0,(u64)W*H*4); if(mode==VGPU) vgpu_push(0,0,W,H); } memset(shown,0,(u64)cols*rows*2); curshown=-1; }
-// /dev/display の ioctl。0x4c01: 大きさ、0x4c02: 四角形を画面へ写す、0x4c03: 窓の大きさ
+// ioctl of /dev/display. 0x4c01: size, 0x4c02: copy a rectangle to the screen, 0x4c03: size of the window
 i64 gfx_ioctl(u64 c,u64 u){
   int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; if(c==0x4c01){ int v[2]={w,h}; return copy_to_user(u,v,8); } if(c==0x4c03){ int v[2]; int e=gfx_hint(v,v+1); return e?e:copy_to_user(u,v,8); } if(c!=0x4c02) return -ENOTTY;
   struct { u64 buf; int stride,x,y,w,h,pad; } b; if(copy_from_user(&b,u,sizeof b)) return -EFAULT; if(b.x<0||b.y<0||b.w<=0||b.h<=0||b.stride<b.w||b.x>=w||b.y>=h) return -EINVAL; b.w=MIN(b.w,w-b.x); b.h=MIN(b.h,h-b.y);
@@ -114,7 +114,7 @@ i64 gfx_ioctl(u64 c,u64 u){
 int gfx_info(char*b,int n){ const char*nm[]={"vga-text",vbox_dev!=~0u?"vbox":"bochs-display","virtio-gpu","none"}; return mode==TEXT||mode==NONE?ksnprintf(b,n,"%s %dx%d chars\n",nm[mode],cols,rows):ksnprintf(b,n,"%s %dx%d (%dx%d chars)\n",nm[mode],W,H,cols,rows); }
 void gfx_init(void){
   for(int c=0;c<95;c++) for(int x=0;x<5;x++) for(int y=0;y<8;y++) if(font5[c][x]>>y&1) glyph[c][y*2]|=0x40>>x,glyph[c][y*2+1]|=0x40>>x;
-  for(int c=0;c<95;c++) for(int y=0;y<16;y++){ u8 g=glyph[c][y]; glyph[c][y]=g|(g>>1&~(g<<1)); }   // 隙間をつぶさない範囲で線を太くする
+  for(int c=0;c<95;c++) for(int y=0;y<16;y++){ u8 g=glyph[c][y]; glyph[c][y]=g|(g>>1&~(g<<1)); }   // Make the lines thicker, but do not close the gaps
   for(u32 d=0;d<256;d++) for(u32 f=0;f<8;f++){ u32 k=d<<3|f,id=pr(k,0); if((id&0xffff)==0xffff){ if(!f) break; continue; } u32 cl=pr(k,8)>>16; if(pr(k,8)>>8==0x0c0330&&usb_pci==~0u) usb_pci=k; if(cl==0x200&&nic_pci==~0u&&nic_id(id)) nic_pci=k; if(cl==0x300) vga_pci=1; if(id==0x11111234) bochs_dev=k; if(id==0x10501af4) vg_dev=k; if(id==0xbeef80ee||id==0x040515ad) vbox_dev=k; if(id==0xcafe80ee) vmm_dev=k; if(!f&&!(pr(k,14)&0x80)) break; }
   for(int i=0;i<2000;i++) cells[i]=0x720;
   if(vga_pci){ mode=TEXT; if(!vt_prepare(80,25)) vt_commit(); } else if(gfx_mode(800,600)&&bochs_dev!=~0u) setmode(BOCHS,800,600);

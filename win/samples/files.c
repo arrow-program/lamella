@@ -8,7 +8,7 @@ int main(void) {
     h = CreateFileA("C:\\tmp\\wt\\One.txt", GENERIC_READ | GENERIC_WRITE, 0, NULL, CREATE_ALWAYS, 0, NULL); CHECK(h != INVALID_HANDLE_VALUE);
     CHECK(WriteFile(h, "windows file", 12, &n, NULL) && n == 12); SetFilePointer(h, 8, NULL, FILE_BEGIN); CHECK(ReadFile(h, b, 60, &n, NULL) && n == 4 && !strcmp(b, "file"));
     CHECK(GetFileSizeEx(h, &sz) && sz.QuadPart == 12); CloseHandle(h);
-    CHECK(GetFileAttributesA("c:\\TMP\\WT\\ONE.TXT") != INVALID_FILE_ATTRIBUTES);           /* 大文字小文字を区別しない */
+    CHECK(GetFileAttributesA("c:\\TMP\\WT\\ONE.TXT") != INVALID_FILE_ATTRIBUTES);           /* ignores case */
     CHECK(CreateFileA("C:\\none\\x", GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL) == INVALID_HANDLE_VALUE && GetLastError() == ERROR_FILE_NOT_FOUND);
     h = CreateFileW(L"C:\\tmp\\wt\\\u65e5\u672c.txt", GENERIC_WRITE, 0, NULL, CREATE_NEW, 0, NULL); CHECK(h != INVALID_HANDLE_VALUE); CloseHandle(h);
     int cnt = 0, jp = 0; h = FindFirstFileW(L"C:\\tmp\\wt\\*.txt", &fw); CHECK(h != INVALID_HANDLE_VALUE); do { cnt++; jp |= fw.cFileName[0] == 0x65e5; } while (FindNextFileW(h, &fw)); FindClose(h); CHECK(cnt == 2 && jp);

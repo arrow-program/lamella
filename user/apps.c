@@ -1,4 +1,4 @@
-// デスクトップのアプリ: term (端末) / files (ファイル一覧) / settings (設定)
+// Desktop apps: term (terminal) / files (list of files) / settings
 #include "gui.h"
 #include "upd.h"
 int network(void);   // traffic.c
@@ -6,7 +6,7 @@ int network(void);   // traffic.c
 // ---- term ----
 static u32 pal[16]={0,0x5b8fd6,0x5fb98a,0x5fc4c4,0xe07a78,0xb58ad6,0xd6a65c,0xcfdcd9,0x6b7f83,0x8ab8f4,0x86ddb0,0x8ae6e2,0xff9e9a,0xd3aef2,0xf2cc85,0xf4fbf9};
 static int back,oc=-1,oback; static u16*sh; static int shn;
-static void trender(void){ // 変わったマスだけ描き、変わった行の範囲だけ知らせる
+static void trender(void){ // Draw only cells that changed, and report only the rows that changed
   int y0=rows,y1=-1,x0=cols,x1=-1,cu=back?-1:cy*cols+MIN(cx,cols-1); u16*c=cells-back*cols; if(back!=oback) oback=back;
   for(int y=0,i=0;y<rows;y++) for(int x=0;x<cols;x++,i++) if(c[i]!=sh[i]||(cu!=oc&&(i==cu||i==oc))){ sh[i]=c[i]; u32 f=pal[c[i]>>8&15],b=pal[c[i]>>12&7]; g_char(&G,x*8+4,y*16+4,c[i]&255,i==cu?b:f,i==cu?T.pri:b); y0=MIN(y0,y); y1=y; x0=MIN(x0,x); x1=MAX(x1,x); }
   oc=cu; if(y1>=0) gui_damage(x0*8+4,y0*16+4,(x1-x0+1)*8,(y1-y0+1)*16); }

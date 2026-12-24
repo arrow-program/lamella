@@ -1,4 +1,4 @@
-// SHA-256。定数は素数の平方根・立方根から作る
+// SHA-256. The constants are made from the square and cube roots of primes
 #include "upd.h"
 static u32 K[64],H0[8]; static u32 rr(u32 x,int n){ return x>>n|x<<(32-n); }
 double root(double x,int n){ double g=x>1?x:1; for(int i=0;i<200;i++){ double p=1; for(int k=1;k<n;k++) p*=g; g=((n-1)*g+x/p)/n; } return g; }

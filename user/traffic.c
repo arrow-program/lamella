@@ -1,6 +1,6 @@
-// network: 通信を目で見るアプリ。パケットが飛んでいる間だけ細かく描き直す
+// network: an app that shows your traffic. Redraws often only while packets are flying
 #include "gui.h"
-struct pk { u32 ms,ip; u16 lport,rport,len; u8 proto,out,fl,x[3]; };   // kernel/net.c の struct nlog と同じ
+struct pk { u32 ms,ip; u16 lport,rport,len; u8 proto,out,fl,x[3]; };   // Same as struct nlog in kernel/net.c
 enum { MAXP=8, ND=64, HN=121, HEAD=58, ROW=46, FLY=600 };
 static struct peer { u32 ip; char name[48],who[16]; u64 in,out,last,spawn[2]; int live; } P[MAXP]; static int np;
 static struct dot { u32 ip; int out,r; u64 t; } D[ND]; static int nd; static u32 H[HN][2]; static u64 tot[2],cur[2]; static char card[24],addr[24],state[16];
@@ -8,7 +8,7 @@ static void size(char*b,u64 v,const char*u){ if(v<1000) snprintf(b,24,"%d B%s",(
 static int rows(void){ return MIN(MAXP,MAX(1,(gh-HEAD-150)/ROW)); }
 static struct peer*peer(u32 ip,u64 t){ struct peer*o=NULL; for(int i=0;i<np;i++) if(P[i].ip==ip) return &P[i]; if(np<rows()) o=&P[np++]; else for(int i=0;i<np;i++) if(!o||P[i].last<o->last) o=&P[i]; memset(o,0,sizeof*o); o->ip=ip; o->last=t; return o; }
 static void drop(u64 t){ for(int i=0;i<np;) if((!P[i].live&&t-P[i].last>12000)||i>=rows()){ memmove(P+i,P+i+1,(np-i-1)*sizeof*P); np--; } else i++; for(int i=0;i<nd;) if(t-D[i].t>=FLY) D[i]=D[--nd]; else i++; }
-static int feed(int f,u64 t){   // 新しい記録を読む。何かあれば 1
+static int feed(int f,u64 t){   // Reads new records. 1 if there were any
   static struct pk b[256]; int any=0; i64 r; while((r=read(f,b,sizeof b))>0){ any=1; for(int i=0;i<(int)(r/sizeof*b);i++){ struct pk*k=&b[i]; int o=!!k->out; struct peer*p=peer(k->ip,t); *(o?&p->out:&p->in)+=k->len; p->last=t; cur[o]+=k->len; tot[o]+=k->len; if(nd<ND&&t-p->spawn[o]>=60){ p->spawn[o]=t; D[nd++]=(struct dot){k->ip,o,k->len>1000?5:k->len>200?4:3,t}; } } if(r<(i64)sizeof b) break; } return any; }
 static char*word(char**p,char*o,int n){ char*s=*p; int k=0; while(*s==' ') s++; while(*s&&*s!=' '&&*s!='\n'){ if(k<n-1) o[k++]=*s; s++; } o[k]=0; *p=s; return o; }
 static u32 ipn(const char*s){ u32 v=0; for(int i=0;i<4;i++){ v=v<<8|(u8)atoi(s); while(*s&&*s!='.') s++; if(*s) s++; } return v; }
@@ -17,7 +17,7 @@ static void names(void){
   static char b[4200]; if(slurpf("/dev/net",b,sizeof b)>0){ char*p; if((p=strstr(b,"card "))) p+=5,word(&p,card,24); if((p=strstr(b,"state "))) p+=6,word(&p,state,16); if((p=strstr(b,"\nip "))) p+=4,word(&p,addr,24); }
   for(int i=0;i<np;i++) P[i].live=0; if(slurpf("/dev/netcon",b,sizeof b)<=0) return;
   for(char*p=b;*p;){ char k[8],a[24],x[48],y[12],s[12],w[16]; word(&p,k,8); word(&p,a,24); u32 ip=ipn(a); word(&p,x,48); int nm=!strcmp(k,"name"); if(!nm){ word(&p,y,12); word(&p,s,12); word(&p,w,16); } for(int i=0;i<np;i++) if(P[i].ip==ip){ if(nm) strcpy(P[i].name,x); else { strcpy(P[i].who,w); P[i].live=1; } } while(*p&&*p!='\n') p++; if(*p) p++; } }
-static int curve(int a,int b,int t){ return a+(int)((i64)(b-a)*t*t/1000*(3000-2*t)/1000000); }   // t は 0-1000。なめらかな S 字
+static int curve(int a,int b,int t){ return a+(int)((i64)(b-a)*t*t/1000*(3000-2*t)/1000000); }   // t is 0-1000. A smooth S curve
 static void map(u64 t){
   int h=gh-HEAD-150,x0=170,x1=MAX(x0+60,gw-246),cy=HEAD+h/2,W=gw-16-x1; char b[64],c[24],d[24]; g_fill(&G,0,HEAD,gw,h,T.panel);
   for(int i=0;i<np;i++){ int y=HEAD+h/2-np*ROW/2+i*ROW+ROW/2; u32 col=t-P[i].last<1500?T.acc:T.line; for(int x=x0;x<x1;x++){ int a=curve(cy,y,(x-x0)*1000/(x1-x0)),z=curve(cy,y,(x+1-x0)*1000/(x1-x0)); g_fill(&G,x,MIN(a,z)-1,1,(a>z?a-z:z-a)+2,col); } }
@@ -34,6 +34,6 @@ static void graph(void){
 int network(void){
   if(gui_open("Network",640,440,I_NET)) return 1; i64 f=open("/dev/netmon",O_CLOEXEC,0); if(f<0) return 1; read(f,&(struct pk){0},sizeof(struct pk)); struct uev e={0}; u64 ts=now_ms(),cost=0; int full=1,quiet=0,oldn=-1; names();
   for(;;){
-    u64 t=now_ms(); int any=feed(f,t),map_=any||nd,tick=0; drop(t); if(t-ts>=500){ ts=t-ts>5000?t:ts+500; memmove(H,H+1,(HN-1)*sizeof*H); H[HN-1][0]=cur[0]; H[HN-1][1]=cur[1]; quiet=cur[0]+cur[1]?0:quiet+1; cur[0]=cur[1]=0; char os[16]; strcpy(os,state); names(); if(quiet<HN) tick=1; if(np!=oldn||strcmp(os,state)||quiet<5) map_=1; oldn=np; }   // 1 分間なにもなければ、もう描かない
+    u64 t=now_ms(); int any=feed(f,t),map_=any||nd,tick=0; drop(t); if(t-ts>=500){ ts=t-ts>5000?t:ts+500; memmove(H,H+1,(HN-1)*sizeof*H); H[HN-1][0]=cur[0]; H[HN-1][1]=cur[1]; quiet=cur[0]+cur[1]?0:quiet+1; cur[0]=cur[1]=0; char os[16]; strcpy(os,state); names(); if(quiet<HN) tick=1; if(np!=oldn||strcmp(os,state)||quiet<5) map_=1; oldn=np; }   // Stop drawing if nothing happens for a minute
     if(full){ head(); map(t); graph(); if(full==2){ struct req q={RQ_BUF}; q.w=gw; q.h=gh; gui_send(&q); } else gui_damage(0,0,gw,gh); full=0; } else { if(map_){ map(t); gui_damage(0,HEAD,gw,gh-HEAD-150); } if(tick){ head(); graph(); gui_damage(0,0,gw,HEAD); gui_damage(0,gh-150,gw,150); } }
     if(map_) cost=now_ms()-t; if(gui_wait(&e,-1,nd?MIN(200,MAX(33,(int)cost*3)):quiet<4?100:250)){ if(e.type==EV_CLOSE) return 0; if(e.type==EV_SIZE) full=2; if(e.type==EV_THEME) full=1; } } }

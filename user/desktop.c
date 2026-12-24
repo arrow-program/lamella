@@ -1,41 +1,41 @@
-// 画面サーバー兼ウィンドウ管理。変わった四角形だけを、上の窓から順に「見えている部分」だけ描いて画面へ写す
+// Display server and window manager in one. Draws only the rectangles that changed, and of those only the visible part, from the top window down
 #include "gui.h"
 #define MAXWIN 32
-#define TH 32      // 窓の上の帯
-#define BAR 40     // 画面の下の帯
-#define EDGE 5     // 端をつかめる幅
-struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon; u32*px; u64 sz; char title[36]; struct rect old; };   // x,y,w,h は枠を含む。中身は (x+1, y+TH) から (w-2)x(h-TH-1)
+#define TH 32      // Title bar of a window
+#define BAR 40     // Taskbar at the bottom of the screen
+#define EDGE 5     // Width where an edge can be grabbed
+struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon; u32*px; u64 sz; char title[36]; struct rect old; };   // x,y,w,h include the frame. The contents are (w-2)x(h-TH-1) from (x+1, y+TH)
 static struct win*W[MAXWIN]; static int nw,sw,sh,inf,disp,srv,mx,my,menu,hot=-1,quit; static struct rect dm[32]; static int nd; static u32*scr; static int scrn; static i16*hill[4]; static u64 st_px,st_blit; static int clockm=-1;
 
-struct item { const char*s; int icon; }; enum { IH=34, MW=248, ST=48, CK=112, BW=32, GAP=8 };   // ST: スタートボタンの幅 CK: 時計の幅 BW: 窓のボタンの幅 GAP: メニューと端のすき間
+struct item { const char*s; int icon; }; enum { IH=34, MW=248, ST=48, CK=112, BW=32, GAP=8 };   // ST: width of the start button CK: width of the clock BW: width of a window button GAP: space between the menu and the edge
 static const struct item mstart[]={{"Terminal",I_TERM},{"Files",I_FILES},{"Settings",I_SET},{"Network",I_NET},{0},{"Back to console",I_CONSOLE},{"Restart",I_RESTART},{"Power off",I_POWER}},mdesk[]={{"Open Terminal",I_TERM},{"Open Files",I_FILES},{0},{"Display settings",I_SET}};
-static const struct item*items; static int NI,px_,py_; static const struct item dicon[3]={{"Files",I_FILES},{"Terminal",I_TERM},{"Settings",I_SET}}; static int isel=-1; static struct win*hw; static int hb;   // hw/hb: マウスが乗っている窓のボタン
+static const struct item*items; static int NI,px_,py_; static const struct item dicon[3]={{"Files",I_FILES},{"Terminal",I_TERM},{"Settings",I_SET}}; static int isel=-1; static struct win*hw; static int hb;   // hw/hb: the window button under the mouse
 static struct rect menur(void){ return (struct rect){px_,py_,MW,NI*IH+8}; }
 static struct rect icr(int i){ return (struct rect){12,14+i*88,76,78}; }
 static struct rect wr(struct win*w){ return (struct rect){w->x,w->y,w->w,w->h}; }
 
-// ---- 変わった場所の一覧 ----
+// ---- List of changed places ----
 static void damage(struct rect r){
   if(!r_and(r,(struct rect){0,0,sw,sh},&r)) return;
-  for(int i=0;i<nd;i++){ struct rect a=dm[i]; int x=MIN(a.x,r.x),y=MIN(a.y,r.y),w=MAX(a.x+a.w,r.x+r.w)-x,h=MAX(a.y+a.h,r.y+r.h)-y; if((i64)w*h<=(i64)a.w*a.h+(i64)r.w*r.h){ dm[i]=dm[--nd]; damage((struct rect){x,y,w,h}); return; } }   // まとめても無駄が出ないときだけまとめる
+  for(int i=0;i<nd;i++){ struct rect a=dm[i]; int x=MIN(a.x,r.x),y=MIN(a.y,r.y),w=MAX(a.x+a.w,r.x+r.w)-x,h=MAX(a.y+a.h,r.y+r.h)-y; if((i64)w*h<=(i64)a.w*a.h+(i64)r.w*r.h){ dm[i]=dm[--nd]; damage((struct rect){x,y,w,h}); return; } }   // Join only when nothing is wasted
   if(nd==32){ int x=0,y=0,x2=0,y2=0; x=sw; y=sh; for(int i=0;i<nd;i++) x=MIN(x,dm[i].x),y=MIN(y,dm[i].y),x2=MAX(x2,dm[i].x+dm[i].w),y2=MAX(y2,dm[i].y+dm[i].h); nd=0; damage((struct rect){x,y,x2-x,y2-y}); }
   dm[nd++]=r; }
-// a から b を引いた残りを変わった場所にする
+// Marks what is left of a after taking away b as changed
 static void damage_minus(struct rect a,struct rect b){ struct rect i; if(!r_and(a,b,&i)){ damage(a); return; } damage((struct rect){a.x,a.y,a.w,i.y-a.y}); damage((struct rect){a.x,i.y+i.h,a.w,a.y+a.h-i.y-i.h}); damage((struct rect){a.x,i.y,i.x-a.x,i.h}); damage((struct rect){i.x+i.w,i.y,a.x+a.w-i.x-i.w,i.h}); }
 
-// ---- 描画 ----
+// ---- Drawing ----
 static const u16 cur[19]={0x8000,0xc000,0xa000,0x9000,0x8800,0x8400,0x8200,0x8100,0x8080,0x8040,0x83e0,0x9200,0xa900,0xc900,0x8480,0x0480,0x0240,0x0240,0x0180},
  curf[19]={0,0,0x4000,0x6000,0x7000,0x7800,0x7c00,0x7e00,0x7f00,0x7f80,0x7c00,0x6c00,0x4600,0x0600,0x0300,0x0300,0x0180,0x0180,0};
 static struct rect curr(void){ return (struct rect){mx,my,12<<g_big,19<<g_big}; }
 static struct win*top(void){ for(int i=nw-1;i>=0;i--) if(!W[i]->min) return W[i]; return NULL; }
-static void hills(void){ // 重なる薄い層の壁紙。各列の境目の高さだけを覚えておく
+static void hills(void){ // Wallpaper of thin overlapping layers. Only the height of each edge is kept for every column
   for(int k=0;k<4;k++){ hill[k]=realloc(hill[k],sw*2); int per=sw*(5+k*2)/6+1,ph=sw*(k*37%100)/100,amp=sh*(9-k)/100,base=sh*(34+k*17)/100;
     for(int x=0;x<sw;x++){ int t=(x+ph)%per*2000/per-1000,a=t<0?-t:t; hill[k][x]=base-(t<0?-1:1)*(i64)amp*a*(1000-a)/250000; } } }
 static void wall(struct surf*s){
   for(int x=s->c.x;x<s->c.x+s->c.w;x++){ u32*p=s->px+(i64)(s->c.y-s->oy)*s->stride+x-s->ox; int y=s->c.y,e=y+s->c.h; for(int k=0;k<5&&y<e;k++){ int b=k<4?MIN(hill[k][x],e):e; for(;y<b;y++,p+=s->stride) *p=T.desk[k]; } } }
 static void fmt_time(char*b){ u64 t; SC(201,&t,0,0,0); t+=32400; int m=t/60%1440; snprintf(b,8,"%02d:%02d",m/60,m%60); clockm=m; }
 static int tabw(void){ int n=nw?nw:1; return MIN(168,(sw-ST-8-CK)/n); }
-static struct win*tab(int i){ // 帯の並びは開いた順 (pid 順)
+static struct win*tab(int i){ // The taskbar is in the order of opening (order of pid)
   struct win*l=NULL; for(int k=0;k<=i;k++){ struct win*b=NULL; for(int j=0;j<nw;j++) if((!l||W[j]->pid>l->pid)&&(!b||W[j]->pid<b->pid)) b=W[j]; if(!b) return NULL; l=b; } return l; }
 static void date(char*b){ u64 t; SC(201,&t,0,0,0); i64 z=(t+32400)/86400+719468,era=z/146097,doe=z%146097,yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153; int d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9; snprintf(b,16,"%d/%02d/%02d",(int)(yoe+era*400+(m<=2)),m,d); }
 static void bar(struct surf*s){
@@ -52,9 +52,9 @@ static void drawwin(struct surf*s,struct win*w){
   for(int i=0;i<10;i++){ g_fill(s,bx+m+i,by+i,1,1,k); g_fill(s,bx+m+9-i,by+i,1,1,k); } if(w->max==1){ g_frame(s,bx-BW+m,by+2,8,8,c); g_fill(s,bx-BW+m+2,by,8,1,c); g_fill(s,bx-BW+m+9,by,1,8,c); } else g_frame(s,bx-BW+m,by,10,10,c); g_fill(s,bx-BW*2+m,by+8,10,2,c);
   struct rect b={in.x,in.y,MIN(cw,w->bw),MIN(ch,w->bh)}; if(r_and(s->c,b,&v)) for(int y=v.y;y<v.y+v.h;y++) memcpy(s->px+(i64)(y-s->oy)*s->stride+v.x-s->ox,w->px+(i64)(y-in.y)*w->bw+v.x-in.x,v.w*4);
   if(b.w<cw) g_fill(s,in.x+b.w,in.y,cw-b.w,ch,T.panel); if(b.h<ch) g_fill(s,in.x,in.y+b.h,b.w,ch-b.h,T.panel); if(!w->max) g_ring(s,w->x,w->y,w->w,w->h,R_WIN,bd); }
-// k: 0=メニュー 1=下の帯 2..=上の窓から順 最後=壁紙。重なった所は一番上のものだけを描く
+// k: 0=menu 1=taskbar 2..=windows from the top last=wallpaper. Where they overlap, only the top one is drawn
 static void visit(struct surf*s,struct rect r,int k);
-// 角の丸い層: いったん四角く描いたあと、四隅だけ下の景色を描いて混ぜる
+// Layer with round corners: drawn square first, then what is below is blended in at the four corners
 static void cutcorners(struct surf*s,struct rect i,struct rect l,int k){
   for(int q=0;q<4;q++){ struct rect o,b={q&1?l.x+l.w-R_WIN:l.x,q&2?l.y+l.h-R_WIN:l.y,R_WIN,R_WIN}; if(!r_and(i,b,&o)) continue; u32 t[R_WIN*R_WIN],*p=s->px+(i64)(o.y-s->oy)*s->stride+o.x-s->ox;
     for(int y=0;y<o.h;y++) memcpy(t+y*R_WIN,p+(i64)y*s->stride,o.w*4); visit(s,o,k+1);
@@ -71,7 +71,7 @@ static void paint(void){
       struct { u64 buf; int st,x,y,w,h,pad; } q={(u64)scr,b.w,b.x,b.y,b.w,b.h,0}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; } }
   nd=0; }
 
-// ---- 窓の操作 ----
+// ---- Actions on windows ----
 static void send(struct win*w,struct uev e){ write(w->fd,&e,sizeof e); }
 static void ask(struct win*w){ send(w,(struct uev){EV_SIZE,0,0,w->w-2,w->h-TH-1}); }
 static struct rect barr(void){ return (struct rect){0,sh-BAR,sw,BAR}; }
@@ -79,7 +79,7 @@ static void raise_(struct win*w){ struct win*o=top(); if(w->min){ w->min=0; dama
 static void drop(struct win*w){ damage(wr(w)); int i=0; if(hw==w) hw=NULL; while(W[i]!=w) i++; nw--; for(;i<nw;i++) W[i]=W[i+1]; SC(11,w->px,w->sz,0,0); close(w->fd); free(w); struct win*t=top(); if(t) damage(wr(t)); damage(barr()); }
 static void place(struct win*w,struct rect r){ struct rect o=wr(w); int rs=o.w!=r.w||o.h!=r.h; w->x=r.x; w->y=r.y; w->w=r.w; w->h=r.h; damage(r); damage_minus(o,r); if(rs) ask(w); }
 static struct rect snap(int m){ return m==2?(struct rect){0,0,sw/2,sh-BAR}:m==3?(struct rect){sw/2,0,sw-sw/2,sh-BAR}:(struct rect){0,0,sw,sh-BAR}; }
-static void setmax(struct win*w,int m){ if(w->max==m) return; if(!w->max) w->old=wr(w); w->max=m; place(w,m?snap(m):w->old); damage(wr(w)); }   // 0=元の大きさ 1=最大化 2=左半分 3=右半分
+static void setmax(struct win*w,int m){ if(w->max==m) return; if(!w->max) w->old=wr(w); w->max=m; place(w,m?snap(m):w->old); damage(wr(w)); }   // 0=normal size 1=maximized 2=left half 3=right half
 static void maximize(struct win*w){ setmax(w,w->max==1?0:1); }
 static void minimize(struct win*w){ w->min=1; damage(wr(w)); struct win*t=top(); if(t) damage(wr(t)); damage(barr()); }
 static void run(char*const*a){ flush(); if(fork()==0){ SC(112,0,0,0,0); i64 n=open("/dev/null",O_RDWR,0); dup2(n,0); dup2(n,1); dup2(n,2); char p[64]; snprintf(p,64,"/bin/%s",a[0]); execve(p,a,environ); exit_now(127); } }
@@ -88,7 +88,7 @@ static void setmenu(int on){ if(menu){ damage(menur()); damage(barr()); } menu=o
 static void open_(int k){ run1(k==I_TERM?"term":k==I_FILES?"files":k==I_SET?"settings":k==I_NET?"network":k==I_RESTART?"reboot":"poweroff"); }
 static void choose(int i){ int k=items[i].icon; setmenu(0); if(k==I_CONSOLE) quit=1; else open_(k); }
 
-// ---- アプリからの頼み ----
+// ---- Requests from apps ----
 static u32*map(struct req*r,u64*sz){
   char p[64]; snprintf(p,64,GDIR"/%d.%d",r->pid,r->serial); i64 f=open(p,O_RDWR,0); if(f<0) return NULL; struct st s; i64 m=-1; *sz=((u64)r->w*r->h*4+4095)&~4095ULL; if(r->w>0&&r->h>0&&r->w<=8192&&r->h<=8192&&SC(5,f,&s,0,0)>=0&&(u64)s.size>=*sz) m=sys6(9,0,*sz,1,1,f,0); close(f); unlink(p); return m<0?NULL:(u32*)m; }
 static void request(struct req*r){
@@ -104,8 +104,8 @@ static void request(struct req*r){
   if(r->type==RQ_DAMAGE&&!w->min){ struct rect d,in={w->x+1,w->y+TH,w->w-2,w->h-TH-1}; if(r_and((struct rect){in.x+r->x,in.y+r->y,r->w,r->h},in,&d)) damage(d); }
   if(r->type==RQ_TITLE){ strcpy(w->title,r->text); damage((struct rect){w->x,w->y,w->w,TH}); damage(barr()); } }
 
-// ---- 入力 ----
-static struct win*grab; static int gm,gx,gy; static struct rect gr;   // gm: 1=移動 2=中身へ渡す 4..=端 (4 左 8 右 16 上 32 下)
+// ---- Input ----
+static struct win*grab; static int gm,gx,gy; static struct rect gr;   // gm: 1=move 2=pass to the contents 4..=edges (4 left 8 right 16 top 32 bottom)
 static int btn_at(struct win*w){ if(!w||my<w->y+1||my>=w->y+TH||mx>=w->x+w->w-1) return 0; int b=(w->x+w->w-1-2-mx)/BW+1; return b>0&&b<4?b:0; }
 static int edge(struct win*w,int x,int y){ if(w->max) return 0; int e=0; if(x<w->x+EDGE) e|=4; if(x>=w->x+w->w-EDGE) e|=8; if(y<w->y+3) e|=16; if(y>=w->y+w->h-EDGE) e|=32; if((e&12)&&y>=w->y+w->h-14) e|=32; if((e&32)&&x>=w->x+w->w-14) e|=8; if((e&32)&&x<w->x+14) e|=4; return e; }
 static struct win*at(int x,int y){ for(int i=nw-1;i>=0;i--){ struct win*w=W[i]; if(!w->min&&x>=w->x-2&&y>=w->y-2&&x<w->x+w->w+3&&y<w->y+w->h+3) return w; } return NULL; }
@@ -123,7 +123,7 @@ static void press(int code,int mods){
 static void moved(void){
   if(menu){ int h=item(); if(h!=hot){ struct rect r=menur(); int o=hot; hot=h; if(o>=0) damage((struct rect){r.x,r.y+4+o*IH,r.w,IH}); if(h>=0) damage((struct rect){r.x,r.y+4+h*IH,r.w,IH}); } }
   if(!grab){ struct win*w=my<sh-BAR?at(mx,my):NULL; int b=btn_at(w); if(!b) w=NULL; if(w!=hw||b!=hb){ if(hw) damage((struct rect){hw->x+hw->w-140,hw->y,140,TH}); hw=w; hb=b; if(w) damage((struct rect){w->x+w->w-140,w->y,140,TH}); } return; }
-  if(gm==1&&grab->max){ if(mx-gx<6&&gx-mx<6&&my-gy<6) return; struct rect o=grab->old; o.x=mx-o.w/2; o.y=MAX(0,my-TH/2); grab->old=o; setmax(grab,0); gr=o; gx=mx; gy=my; return; }   // 最大化した窓を引っぱると元の大きさに戻って付いてくる
+  if(gm==1&&grab->max){ if(mx-gx<6&&gx-mx<6&&my-gy<6) return; struct rect o=grab->old; o.x=mx-o.w/2; o.y=MAX(0,my-TH/2); grab->old=o; setmax(grab,0); gr=o; gx=mx; gy=my; return; }   // Dragging a maximized window returns it to its size and takes it along
   int dx=mx-gx,dy=my-gy; struct rect r=gr; if(gm==2){ fwd(grab,EV_MOVE,0,0); return; }
   if(gm==1){ r.x+=dx; r.y=MAX(0,MIN(r.y+dy,sh-BAR-TH)); r.x=MAX(40-r.w,MIN(r.x,sw-40)); } else { if(gm&8) r.w=MAX(180,r.w+dx); if(gm&32) r.h=MAX(90,r.h+dy); if(gm&4){ int n=MAX(180,r.w-dx); r.x+=r.w-n; r.w=n; } if(gm&16){ int n=MAX(90,r.h-dy); r.y+=r.h-n; r.h=n; } }
   struct rect o=wr(grab); if(r.x!=o.x||r.y!=o.y||r.w!=o.w||r.h!=o.h) place(grab,r); }
@@ -135,17 +135,17 @@ static void key(int c,int m){
   if(t) send(t,(struct uev){EV_KEY,0,0,0,0,c,m}); }
 static void setsize(int w,int h){ sw=w; sh=h; scrn=MAX(w*48,65536/4); scr=realloc(scr,scrn*4); hills(); nd=0; damage((struct rect){0,0,w,h}); for(int i=0;i<nw;i++){ struct win*x=W[i]; if(x->max) place(x,snap(x->max)); else { x->x=MAX(40-x->w,MIN(x->x,w-40)); x->y=MAX(0,MIN(x->y,h-BAR-TH)); } } }
 
-static void sizes(char*b,int save){ i64 f=open("/etc/display",save?O_WR|O_CREAT|O_TRUNC|O_CLOEXEC:O_CLOEXEC,0644); if(!save) memset(b,0,16); if(f<0) return; if(save) write(f,b,strlen(b)); else read(f,b,15); close(f); }   // 最後の大きさを覚える
-static void say(const char*s){ i64 f=open("/dev/bootlog",O_WR|O_CLOEXEC,0); if(f<0) return; write(f,s,strlen(s)); close(f); }   // 起動画面の段階。起動が終わった後は何も起きない
+static void sizes(char*b,int save){ i64 f=open("/etc/display",save?O_WR|O_CREAT|O_TRUNC|O_CLOEXEC:O_CLOEXEC,0644); if(!save) memset(b,0,16); if(f<0) return; if(save) write(f,b,strlen(b)); else read(f,b,15); close(f); }   // Remember the last size
+static void say(const char*s){ i64 f=open("/dev/bootlog",O_WR|O_CLOEXEC,0); if(f<0) return; write(f,s,strlen(s)); close(f); }   // Steps of the start screen. Nothing happens once the start is over
 int main(int c,char**v){
-  if(c>1&&(!strcmp(v[1],"--stat")||!strcmp(v[1],"--redraw"))){ // 試験用: 今までに画面へ写した画素数と回数、窓の数 / 全体を描き直す
+  if(c>1&&(!strcmp(v[1],"--stat")||!strcmp(v[1],"--redraw"))){ // For tests: pixels and times copied to the screen so far, number of windows / draw everything again
     i64 f=open(GDIR"/server",O_WR|04000,0); if(f<0){ eprintf("desktop: not running\n"); return 1; } struct req r={v[1][2]=='s'?RQ_STAT:RQ_REDRAW}; if(v[1][2]!='s'){ write(f,&r,sizeof r); return 0; }
     unlink(GDIR"/stat"); write(f,&r,sizeof r); for(int i=0;i<100;i++){ u64 t[2]={0,10000000}; SC(35,t,0,0,0); i64 g=open(GDIR"/stat",0,0); if(g>=0){ char b[80]; i64 k=read(g,b,80); if(k>0){ outn(b,k); return 0; } close(g); } } return 1; }
-  disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; char last[16]; const char*want=c>1?v[1]:NULL;   // 大きさ: 指定、今の画面、窓、前回、800x600 の順
+  disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; char last[16]; const char*want=c>1?v[1]:NULL;   // Size: as given, the current screen, the window, the last one, 800x600, in this order
   if(!want&&ioctl(disp,0x4c01,sz)<0&&write(disp,"auto",4)<0&&((sizes(last,0),!last[0])||write(disp,last,strlen(last))<0)) want="800x600";
   if(want&&write(disp,want,strlen(want))<0){ eprintf("desktop: this display cannot show graphics (%s)\nUse a VGA, bochs-display, virtio-gpu or VirtualBox display.\n",want); return 1; } if(ioctl(disp,0x4c01,sz)<0) return 1;
   inf=open("/dev/input",04000|O_CLOEXEC,0); if(inf<0){ eprintf("desktop: already running\n"); return 1; }
-  say("step 2 P4 Fonts"); g_init(); say("step 2 P5 Server"); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; say("step 2 P6 Wallpaper"); { char b[32]; snprintf(b,32,"note %dx%d",sz[0],sz[1]); say(b); } setsize(sz[0],sz[1]); say("step 2 P7 Icons"); { struct surf s={scr,24,0,0,{0,0,24,24}}; g_icon(&s,0,0,3,I_FILES); } { char*a[]={"update","--notify",NULL}; run(a); }   // 刺さったままの USB メモリも見る
+  say("step 2 P4 Fonts"); g_init(); say("step 2 P5 Server"); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; say("step 2 P6 Wallpaper"); { char b[32]; snprintf(b,32,"note %dx%d",sz[0],sz[1]); say(b); } setsize(sz[0],sz[1]); say("step 2 P7 Icons"); { struct surf s={scr,24,0,0,{0,0,24,24}}; g_icon(&s,0,0,3,I_FILES); } { char*a[]={"update","--notify",NULL}; run(a); }   // Also look at a USB stick that was already plugged in
   { char b[32]={0}; i64 f=open("/etc/start",0,0); if(f>=0) read(f,b,31); if(!strncmp(b,"desktop",7)&&strstr(b,"hold")) say("wait 3000"); }
   int newsz=0; while(!quit){
     paint(); struct pollfd p[MAXWIN+2]={{inf,1,0},{srv,1,0}}; int n=2; for(int i=0;i<nw;i++) p[n++]=(struct pollfd){W[i]->fd,0,0}; u64 t; SC(201,&t,0,0,0); SC(7,p,n,(60-t%60)*1000+50,0); int st; while(waitpid(-1,&st,1)>0);

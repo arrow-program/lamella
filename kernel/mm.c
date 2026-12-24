@@ -1,4 +1,4 @@
-// メモリ管理: buddy アロケータ / kmalloc / プロセスごとのアドレス空間 (デマンドページング + COW)
+// Memory: buddy allocator / kmalloc / address space of each process (demand paging + COW)
 #include "k.h"
 #define MAXORD 13
 struct page *pages; u64 npages, free_pages_count, total_pages_count;
@@ -15,13 +15,13 @@ void free_pages(u64 p){
 }
 u64 alloc_pages(int o){
   int k=o; while(k<MAXORD&&fl[k].next==&fl[k]) k++;
-  if(k==MAXORD){ if(fs_reclaim(o?~0ULL:64)) return alloc_pages(o); return 0; }   // 読み直せるファイルの中身を手放してから、もう一度
+  if(k==MAXORD){ if(fs_reclaim(o?~0ULL:64)) return alloc_pages(o); return 0; }   // Let go of file contents that can be read again, then try once more
   u64 p=V2P(fl[k].next); fl_del(p);
   while(k>o){ k--; fl_add(k,p+(PGSZ<<k)); }
   pg(p)->order=o; pg(p)->ref=1; pg(p)->slab=pg(p)->priv=0; free_pages_count-=1ULL<<o;
   memset(P2V(p),0,PGSZ<<o); return p;
 }
-// n ページの連続領域 (2 のべき乗でなくてよい)。余った後ろはすぐ返す
+// n pages in a row (need not be a power of 2). The unused end is given back right away
 u64 alloc_range(u64 n){ int o=0; while((1ULL<<o)<n) o++; u64 p=o<MAXORD?alloc_pages(o):0; if(!p) return 0; for(u64 a=n;a<1ULL<<o;){ int k=__builtin_ctzll(a); pg(p+a*PGSZ)->order=k; free_pages(p+a*PGSZ); a+=1ULL<<k; } return p; }
 void free_range(u64 p,u64 n){ for(u64 a=0;a<n;){ int k=63-__builtin_clzll(n-a); pg(p+a*PGSZ)->order=k; free_pages(p+a*PGSZ); a+=1ULL<<k; } }
 void put_page(u64 p){ if(pg(p)->ref==0) panic("put_page: %p",p); if(--pg(p)->ref==0) free_pages(p); }
@@ -31,7 +31,7 @@ void mm_init(void){
   for(int i=0;i<MAXORD;i++) fl[i].next=fl[i].prev=&fl[i];
   u64 top=0;
   for(u32 i=0;i<BOOT->ne820;i++) if(e[i].type==1) top=MAX(top,e[i].base+e[i].len);
-  top=MIN(top,0x100000000ULL); npages=top>>12;           // 直接マップは 4GB まで
+  top=MIN(top,0x100000000ULL); npages=top>>12;           // The direct map covers up to 4GB
   u64 kend=PGUP((u64)bss_end-KBASE), is=BOOT->initrd, pa=PGUP(is+boot_mem()), pe=PGUP(pa+npages*sizeof(struct page));
   if(pe>top) panic("memory too small (need 64MB)");
   pages=P2V(pa); memset(pages,0,npages*sizeof(struct page));
@@ -42,7 +42,7 @@ void mm_init(void){
     }
 }
 
-// ---- kmalloc: 32..2048 はサイズ別の空きリスト、それ以上はページ単位 ----
+// ---- kmalloc: a free list for each size from 32 to 2048, whole pages above that ----
 static void *kfl[8];
 void *kmalloc(u64 n){
   if(n>2048){ int o=0; while((PGSZ<<o)<n) o++; if(o>=MAXORD) return NULL; u64 p=alloc_pages(o); return p?P2V(p):NULL; }
@@ -52,7 +52,7 @@ void *kmalloc(u64 n){
 }
 void kfree(void*v){ if(!v) return; u64 p=V2P(PGDN(v)); int s=pg(p)->slab; if(!s){ free_pages(p); return; } *(void**)v=kfl[s-1]; kfl[s-1]=v; }
 
-// ---- ページテーブル ----
+// ---- Page tables ----
 #define P_P 1ULL
 #define P_W 2ULL
 #define P_U 4ULL
@@ -64,7 +64,7 @@ static u64 *walk(u64 cr3,u64 va,int alloc){
   for(int s=39;s>12;s-=9){ u64*e=&t[(va>>s)&511]; if(!(*e&P_P)){ if(!alloc) return NULL; u64 p=alloc_page(); if(!p) return NULL; *e=p|P_P|P_W|P_U; } t=P2V(ADDR(*e)); }
   return &t[(va>>12)&511];
 }
-// [*va,end) で次に存在する PTE を返す。空の領域はまとめて飛ばす
+// Returns the next existing PTE in [*va,end). Empty areas are skipped at once
 static u64 *next_pte(u64 cr3,u64*va,u64 end){
   while(*va<end){
     u64*t=P2V(cr3); int s;
@@ -86,7 +86,7 @@ void mm_put(struct mm*m){
 }
 struct vma *mm_find(struct mm*m,u64 a){ for(struct vma*v=m->vmas;v;v=v->next) if(a>=v->start&&a<v->end) return v; return NULL; }
 static void vma_free(struct vma*v){ if(v->ino) iput(v->ino); kfree(v); }
-// a の位置で VMA を二つに割る
+// Splits a VMA in two at a
 static int split(struct mm*m,u64 a){
   struct vma*v=mm_find(m,a); if(!v||v->start==a) return 0;
   struct vma*n=kmalloc(sizeof*n); if(!n) return -ENOMEM;
@@ -122,7 +122,7 @@ int mm_protect(struct mm*m,u64 s,u64 e,int prot){
     if(v->start!=at) return -ENOMEM;
     at=v->end; v->prot=prot; u64 va=v->start,*p;
     while((p=next_pte(m->cr3,&va,v->end))){
-      // 書き込み権は一旦外す。書かれたら mm_fault が vma を見て戻す
+      // Take away write permission for now. On a write, mm_fault looks at the vma and gives it back
       u64 f=P_P|(prot?P_U:0)|((prot&PROT_X)?0:P_NX); if(!(v->flags&MAP_SHARED)) f|=P_COW;
       *p=ADDR(*p)|f; va+=PGSZ;
     }
@@ -146,7 +146,7 @@ int mm_fault(struct mm*m,u64 va,int write,int exec){
     if(v->flags&MAP_SHARED){ if(off>=PGUP(v->ino->size)) return -EFAULT; page=write?inode_wpage(v->ino,off>>12):inode_page(v->ino,off>>12,1); if(page==PGERR) return -EFAULT; pg(page)->ref++; if(!write) w=0; }
     else {
       u64 c=!(off&4095)&&va+PGSZ<=v->fend&&off<v->ino->size?inode_page(v->ino,off>>12,0):0; if(c==PGERR) return -EFAULT;
-      if(c&&!write){ pg(c)->ref++; pg(c)->priv=1; *p=c|P_P|P_U|P_COW|nx; return 0; }   // 同じ中身は 1 つだけ持ち、書かれたら複製する
+      if(c&&!write){ pg(c)->ref++; pg(c)->priv=1; *p=c|P_P|P_U|P_COW|nx; return 0; }   // Keep equal contents only once, copy when written
       if(c) pg(c)->ref++; page=alloc_page(); if(!page){ if(c) put_page(c); return -ENOMEM; } if(c){ memcpy(P2V(page),P2V(c),PGSZ); put_page(c); }
       else if(va<v->fend&&inode_read(v->ino,P2V(page),off,MIN(PGSZ,v->fend-va))<0){ put_page(page); return -EFAULT; }
     }
@@ -170,7 +170,7 @@ fail: flush(o); mm_put(m); return NULL;
 u64 mm_phys(struct mm*m,u64 va){ u64*p=walk(m->cr3,va,0); return p&&(*p&P_P)?ADDR(*p)|(va&4095):0; }
 u64 mm_rss(struct mm*m){ u64 n=0,va=0; while(next_pte(m->cr3,&va,UTOP)) n++,va+=PGSZ; return n; }
 
-// ---- ユーザー空間とのコピー: 不正アドレスは trap() が copy_user_fail へ飛ばす ----
+// ---- Copying to and from user space: on a bad address, trap() jumps to copy_user_fail ----
 int copy_user_raw(void*,const void*,u64);
 static int uok(u64 a,u64 n){ return a<UTOP&&n<=UTOP-a; }
 int copy_from_user(void*d,u64 s,u64 n){ return uok(s,n)&&!copy_user_raw(d,(void*)s,n)?0:-EFAULT; }

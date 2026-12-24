@@ -1,42 +1,42 @@
-# stage2: OS 本体を選んで読み、メモリマップを取得し、64bit モードに入ってカーネルへ飛ぶ。
-# OS 本体は 2 か所 (スロット 0 / 1) にある。どちらを使うかは起動の記録 (LBA 56 と 57 に交互に書く) で決める。
-#   記録: +0 "LAMB" +4 世代 +8 ふだん使うスロット +12 試すスロット (無ければ -1) +16 試せる残り回数 +20 前の 5 つの和の反転
-# 新しい版を試すときは、残り回数を減らして書いてから起動する。途中で止まっても、次の起動では元の版に戻る。
-# Shift を押しながら起動すると、その 1 回だけもう片方を使う。
-.set INFO,    0x5000        # カーネルへ渡す情報
+# stage2: chooses and loads the system, gets the memory map, enters 64-bit mode and jumps to the kernel.
+# The system is in two places (slot 0 / 1). The boot record (written to LBA 56 and 57 in turn) decides which one is used.
+#   Record: +0 "LAMB" +4 generation +8 usual slot +12 slot to try (-1 if none) +16 tries left +20 inverted sum of the first five
+# When trying a new version, the number of tries left is reduced and written before starting. If it stops halfway, the next start uses the old version.
+# Holding Shift during the start uses the other slot just once.
+.set INFO,    0x5000        # Information passed to the kernel
 .set E820,    0x6000
-.set BOUNCE,  0x10000       # BIOS が書ける低位の一時領域
+.set BOUNCE,  0x10000       # Low memory the BIOS can write to
 .set PT,      0x70000
 .set KPHYS,   0x100000
 .set IPHYS,   0x1000000
-.set HDR,     0x5200        # 起動したスロットの先頭 (版の説明)。カーネルも読む
-.set CTL,     0x8000+55*512 # 起動の記録 (stage1 が一緒に読んでいる)
+.set HDR,     0x5200        # Start of the slot we booted from (description of the version). The kernel reads it too
+.set CTL,     0x8000+55*512 # Boot record (stage1 has already loaded it)
 .code16
 .globl start
 start:
     jmp begin
     .org 4
-# build.py がここを書き換える
+# build.py fills this in
 slot_lba:       .long 0, 0
 slot_secs:      .long 0
                 .long 0, 0
-data_lba:       .long 0     # 開始から 24 バイト目。前の版の道具も読むので動かさない
+data_lba:       .long 0     # Byte 24 from the start. Tools of older versions read it too, so do not move it
 data_secs:      .long 0
 
 begin:
     mov %dl, drive
     mov TICK, %eax
     mov %eax, start_t
-    movl $0, INFO+40        # 時刻を残したという印は最後に付ける
+    movl $0, INFO+40        # The mark that says times were recorded is set last
     movl $0, MARKS+24
     movl $0, MARKS+28
     xor %bx, %bx
     call mark
-    cmp $0xcd00, %si        # cdboot.S から来た: 1 セクタ 2048 バイト
+    cmp $0xcd00, %si        # Came from cdboot.S: 2048-byte sectors
     jne 1f
     movb $2, cdshift
 1:
-    mov $3, %ax             # 80x25 テキスト
+    mov $3, %ax             # 80x25 text
     int $0x10
     mov $0x2401, %ax        # A20
     int $0x15
@@ -45,7 +45,7 @@ begin:
     and $0xfe, %al
     out %al, $0x92
 
-    # 新しい方の記録を選ぶ
+    # Choose the newer record
     xor %bp, %bp
     mov $CTL, %bx
     call ctl_sum
@@ -66,7 +66,7 @@ begin:
     mov 8(%bp), %eax
     and $1, %eax
     mov %eax, slot
-    mov $2, %ah             # Shift が押されていれば、もう片方
+    mov $2, %ah             # The other slot if Shift is held
     int $0x16
     mov ctl, %bx
     test $3, %al
@@ -78,12 +78,12 @@ begin:
     je go
     movl $4, flags
     cmpl $0, 16(%bx)
-    je go                   # 前に試して起動しきれなかった
+    je go                   # The last try did not finish starting
     decl 16(%bx)
     incl 4(%bx)
     call ctl_sum
     mov %eax, 20(%bx)
-    mov %bx, wdap+4         # もう片方の面に書く
+    mov %bx, wdap+4         # Write to the other copy
     movl $57, wdap+8
     cmp $CTL, %bx
     je 1f
@@ -92,7 +92,7 @@ begin:
     mov $0x4300, %ax
     mov drive, %dl
     int $0x13
-    jc go                   # 書けないなら試さない
+    jc go                   # Do not try if it cannot be written
     mov ctl, %bx
     mov 12(%bx), %eax
     and $1, %eax
@@ -109,12 +109,12 @@ go: mov slot, %ebx
     jne bad
     cmpl $0x00314450, HDR+4
     jne bad
-    call splash             # 起動画面
+    call splash             # Start screen
     mov $1, %bx
     call mark
     mov $s_kernel, %bx
     call item
-    mov HDR+16, %ebp        # カーネル
+    mov HDR+16, %ebp        # Kernel
     mov $KPHYS, %edi
     call load
     jc bad
@@ -122,11 +122,11 @@ go: mov slot, %ebx
     call mark
     mov $s_files, %bx
     call item
-    mov HDR+20, %ebp        # ファイル一式
+    mov HDR+20, %ebp        # System files
     mov $IPHYS, %edi
     call load
     jc bad
-    cmpl $0, slot_secs      # CD などから試している: インストール用に、手つかずのカーネルもすぐ後ろへ読む
+    cmpl $0, slot_secs      # Trying from a CD: also load an untouched kernel right behind, for the installer
     jne 1f
     movl $8, flags
     mov slot, %ebx
@@ -138,7 +138,7 @@ go: mov slot, %ebx
     mov HDR+16, %ebp
     call load
     jc bad
-1:  testl $1, flags         # 試すときだけ、中身が壊れていないか足し算で確かめる
+1:  testl $1, flags         # Only when trying a version: check the contents with a sum
     jz ok
     mov $3, %bx
     call mark
@@ -165,7 +165,7 @@ bad:
     movl $0, flags
     jmp go
 
-sum:                        # eax に ecx セクタ分の 32bit の和を足す
+sum:                        # Add the 32-bit sum of ecx sectors to eax
     shl $7, %ecx
     jz 2f
 1:  addr32 add (%edi), %eax
@@ -174,7 +174,7 @@ sum:                        # eax に ecx セクタ分の 32bit の和を足す
     jnz 1b
 2:  ret
 
-ctl_sum:                    # bx の記録: eax = 正しい検査値、正しければ ZF
+ctl_sum:                    # Record at bx: eax = the right checksum, ZF if it matches
     mov (%bx), %eax
     add 4(%bx), %eax
     add 8(%bx), %eax
@@ -186,7 +186,7 @@ ctl_sum:                    # bx の記録: eax = 正しい検査値、正しけ
     cmp %eax, 20(%bx)
 1:  ret
 
-ok: mov $1, %ah             # 読んでいる間に Esc が押されたら、起動画面を出さず文字画面へ
+ok: mov $1, %ah             # If Esc was pressed while loading, use the text screen instead of the start screen
     int $0x16
     jz 1f
     cmp $27, %al
@@ -195,7 +195,7 @@ ok: mov $1, %ah             # 読んでいる間に Esc が押されたら、起
     xor %ah, %ah
     int $0x16
 1:
-    # メモリマップ
+    # Memory map
     xor %ebx, %ebx
     mov $E820, %di
     xor %bp, %bp
@@ -244,7 +244,7 @@ ok: mov $1, %ah             # 読んでいる間に Esc が押されたら、起
     .long pm
     .word 0x08
 
-# esi=LBA ebp=セクタ数 edi=転送先(物理)。読めなければ CF
+# esi=LBA ebp=sectors edi=destination (physical). CF if it cannot be read
 load:
     test %ebp, %ebp
     jz 9f
@@ -256,7 +256,7 @@ load:
     movl $0, skew
     cmpb $0, cdshift
     je 2f
-    mov %esi, %eax          # CD: 4 で割ったセクタから読み、余りの分だけ後ろを使う
+    mov %esi, %eax          # CD: read from the sector divided by 4 and skip the remainder
     and $3, %eax
     add %eax, %ecx
     add $3, %ecx
@@ -271,10 +271,10 @@ load:
     mov drive, %dl
     int $0x13
     jnc 3f
-    mov %ah, derr           # 診断用。CF は変わらない
+    mov %ah, derr           # For the diagnosis. CF is not changed
 3:  popal
     jc 8f
-    call unreal             # BIOS が解除することがあるので毎回入り直す
+    call unreal             # The BIOS may leave this mode, so enter it again every time
     push %esi
     push %ecx
     mov $BOUNCE, %esi
@@ -291,7 +291,7 @@ load:
 9:  clc
 8:  ret
 
-# unreal mode: 16bit のまま 4GB まで届くようにする
+# unreal mode: reach 4 GB while staying in 16-bit
 unreal:
     cli
     push %eax
@@ -314,15 +314,15 @@ unreal:
     sti
     ret
 
-# ---- 起動画面 (80x25 の文字画面)。上にロゴと時計、下に起動順のツリー。同じ配置を kernel/splash.c が引き継ぐ ----
+# ---- Start screen (80x25 text). Logo and clock on top, tree of steps below. kernel/splash.c takes over the same layout ----
 .set VER, HDR+64
-.set BARN, 80               # 棒の長さ。読み込みで BARN*3/5 まで伸び、残りはカーネルが伸ばす
-.set MARKS, INFO+48         # 各段階の時刻 (TSC): 始まり、カーネル、ファイル一式、確認、終わり
-.set TICK, 0x46c            # BIOS の時計 (1 秒に 18.2 回)
+.set BARN, 80               # Length of the bar. Loading fills BARN*3/5 of it, the kernel fills the rest
+.set MARKS, INFO+48         # Time of each step (TSC): begin, kernel, files, check, end
+.set TICK, 0x46c            # BIOS clock (18.2 times a second)
 .macro CELL x, y
     mov $((\y)*80+(\x))*2, %di
 .endm
-mark:                       # bx 番目に今の時刻を書く
+mark:                       # Write the current time to entry bx
     pushal
     rdtsc
     shl $3, %bx
@@ -330,7 +330,7 @@ mark:                       # bx 番目に今の時刻を書く
     mov %edx, MARKS+4(%bx)
     popal
     ret
-splash:                     # 版が起動画面に対応していなければ、ふつうの文字画面に戻すだけ
+splash:                     # If the version does not know the start screen, just return to the normal text screen
     pushal
     push %es
     movb $0, shown
@@ -338,13 +338,13 @@ splash:                     # 版が起動画面に対応していなければ�
     int $0x10
     cmpl $1, HDR+408
     jne 9f
-    mov $1, %ah             # カーソルを消す
+    mov $1, %ah             # Hide the cursor
     mov $0x2000, %cx
     int $0x10
-    mov $dac, %si           # 色 1-3 をロゴの色にする
+    mov $dac, %si           # Use the logo colors for colors 1-3
     xor %bx, %bx
     mov $6, %bp
-1:  lodsb                   # 番号、赤、青、緑
+1:  lodsb                   # Number, red, green, blue
     mov %al, %bl
     lodsb
     mov %al, %dh
@@ -361,30 +361,30 @@ splash:                     # 版が起動画面に対応していなければ�
     xor %di, %di
     mov $2000, %cx
     rep movsw
-    CELL 23, 1              # "Lamella " の後ろに版
+    CELL 23, 1              # The version after "Lamella "
     mov $VER, %si
     mov $15, %ah
     call puts
     mov HDR+16, %eax
-    cmpl $0, slot_secs      # CD ではカーネルを 2 回読む
+    cmpl $0, slot_secs      # A CD loads the kernel twice
     jne 4f
     add %eax, %eax
 4:  add HDR+20, %eax
     mov %eax, total
     movl $0, count
-    movw $9, row            # "Boot loader" の行
+    movw $9, row            # The "Boot loader" line
     movb $1, shown
 9:  pop %es
     popal
     ret
-puts:                       # si の文字列を ah の色で es:di へ
+puts:                       # String at si in color ah to es:di
     lodsb
     test %al, %al
     jz 1f
     stosw
     jmp puts
 1:  ret
-num:                        # eax を ch の色で、di で終わるように右から cl けた以上書く
+num:                        # Write eax in color ch, ending at di, with at least cl digits from the right
     push %edx
     push %ebx
     mov $10, %ebx
@@ -402,7 +402,7 @@ num:                        # eax を ch の色で、di で終わるように右
     pop %ebx
     pop %edx
     ret
-item:                       # bx の名前の段階を始める。1 つ前の段階の枝を「つづく」形に変える
+item:                       # Begin the step named at bx. Change the branch of the previous step so that it goes on
     cmpb $0, shown
     je 9f
     pushal
@@ -429,7 +429,7 @@ item:                       # bx の名前の段階を始める。1 つ前の段
     pop %es
     popal
 9:  ret
-bar:                        # ecx セクタ読んだ
+bar:                        # ecx sectors were read
     cmpb $0, shown
     je 9f
     pushal
@@ -439,7 +439,7 @@ bar:                        # ecx セクタ読んだ
     add %ecx, item_c
     add count, %ecx
     mov %ecx, count
-    mov TICK, %eax          # 描くのは時計が進んだ時だけ (画面への書き込みは遅い)
+    mov TICK, %eax          # Draw only when the clock moved (writing to the screen is slow)
     cmp drawn, %eax
     je 3f
     mov %eax, drawn
@@ -455,7 +455,7 @@ bar:                        # ecx セクタ読んだ
     mov $0x03dc, %ax
     cld
     rep stosw
-2:  imul $160, row, %bp     # 読んだ量
+2:  imul $160, row, %bp     # Amount read
     lea 52(%bp), %di
     mov item_c, %eax
     shr $1, %eax
@@ -465,7 +465,7 @@ bar:                        # ecx セクタ読んだ
     mov $kb, %si
     mov $7, %ah
     call puts
-    mov TICK, %eax          # この段階の時間
+    mov TICK, %eax          # Time of this step
     sub item_t, %eax
     call cs_
     lea 96(%bp), %di
@@ -486,7 +486,7 @@ bar:                        # ecx セクタ読んだ
 3:  pop %es
     popal
 9:  ret
-cs_:                        # BIOS の時計の数 eax を 1/100 秒に
+cs_:                        # BIOS clock ticks in eax to 1/100 seconds
     push %edx
     push %ebx
     mov $5493, %ebx
@@ -496,7 +496,7 @@ cs_:                        # BIOS の時計の数 eax を 1/100 秒に
     pop %ebx
     pop %edx
     ret
-clock:                      # 大きな数字の時計
+clock:                      # The clock with big digits
     mov TICK, %eax
     sub start_t, %eax
     call cs_
@@ -506,7 +506,7 @@ clock:                      # 大きな数字の時計
     mov $10, %ebx
     div %ebx
     push %eax
-    test %eax, %eax         # 10 秒の位の 0 は出さない
+    test %eax, %eax         # Do not show a leading 0
     jnz 2f
     test %dx, %dx
     jnz 2f
@@ -534,7 +534,7 @@ kb:       .asciz "KB"
 s_kernel: .asciz "B1 Kernel"
 s_files:  .asciz "B2 System files"
 s_check:  .asciz "B3 Check the update"
-dac:      .byte 1, 15, 49, 31, 2, 22, 57, 42, 3, 35, 63, 52, 5, 46, 63, 40, 20, 60, 46, 38, 57, 27, 51, 55   # 番号、赤、青、緑 (kernel/splash.c の dacs と同じ)
+dac:      .byte 1, 15, 49, 31, 2, 22, 57, 42, 3, 35, 63, 52, 5, 46, 63, 40, 20, 60, 46, 38, 57, 27, 51, 55   # Number, red, green, blue (same as dacs in kernel/splash.c)
 shown:    .byte 0
 .balign 4
 total:    .long 0
@@ -548,7 +548,7 @@ row:      .word 0
 screen:   .incbin "build/splash.cel"
 digits:   .incbin "build/digits.cel"
 
-fail:                       # どちらの版も使えない: 診断を出して、キーで起動し直す
+fail:                       # Neither version can be used: show the diagnosis and restart on a key
     mov $3, %ax
     int $0x10
     mov $msg, %si
@@ -566,7 +566,7 @@ fail:                       # どちらの版も使えない: 診断を出して
     mov $msg3, %si
     call say
     sti
-1:  xor %ax, %ax            # たまっていたキーは読み捨てる
+1:  xor %ax, %ax            # Throw away keys that were waiting
     int $0x16
     mov $1, %ah
     int $0x16
@@ -609,7 +609,7 @@ wdap:  .byte 16, 0
        .word 1, 0, 0
        .long 0, 0
 slot:  .long 0
-flags: .long 0              # 1=試し起動 2=Shift で 1 回だけ 4=新しい版が動かず戻った 8=CD などから試している
+flags: .long 0              # 1=trying 2=Shift, just once 4=the new version failed, went back 8=trying from a CD
 ctl:   .word 0
 cdshift: .byte 0
 .balign 4
@@ -623,7 +623,7 @@ pm: mov $0x10, %ax
     mov %ax, %es
     mov %ax, %ss
     mov $0x7c00, %esp
-    # ページテーブル: 物理 0-4GB を 0 番地 / 0xffff8000_00000000 / 上位 2GB に見せる
+    # Page tables: map physical 0-4GB at 0, at 0xffff8000_00000000 and in the top 2GB
     mov $PT, %edi
     xor %eax, %eax
     mov $(7*1024), %ecx
@@ -654,7 +654,7 @@ pm: mov $0x10, %ax
     or $0x901, %eax         # SCE, LME, NXE
     wrmsr
     mov %cr0, %eax
-    and $0xfffffff3, %eax   # EM, TS を消す
+    and $0xfffffff3, %eax   # Clear EM and TS
     or $0x80010002, %eax    # PG, WP, MP
     mov %eax, %cr0
     ljmp $0x18, $lm

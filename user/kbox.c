@@ -1,13 +1,13 @@
-// kbox: 全コマンドを 1 つの実行ファイルにまとめたもの。呼ばれた名前で動作を選ぶ
+// kbox: all commands in one program. The name it is called by decides what it does
 #include "ulib.h"
 #include "net.h"
 static char*me; static int rc;
 static void fail(const char*w,i64 e){ eprintf("%s: %s: %s\n",me,w,errstr(e)); rc=1; }
-// 1 文字オプション。値を取るものは va に ':' 付きで渡す
+// Options of one letter. Those with a value are given in va with ':'
 static char*optv[128]; static u8 opt[128];
 static int opts(int c,char**v,const char*spec){ int i=1; for(;i<c&&v[i][0]=='-'&&v[i][1];i++){ if(!strcmp(v[i],"--")){ i++; break; } for(char*p=v[i]+1;*p;p++){ char*q=strchr(spec,*p); if(!q||*p==':'){ if(*p>='0'&&*p<='9'&&strchr(spec,'n')){ opt['n']=1; optv['n']=p; break; } eprintf("%s: unknown option -%c\n",me,*p); exit(2); } opt[(int)*p]=1; if(q[1]==':'){ optv[(int)*p]=p[1]?p+1:++i<c?v[i]:""; break; } } } return i; }
 static i64 in(const char*p){ if(!strcmp(p,"-")) return 0; i64 f=open(p,0,0); if(f<0) fail(p,f); return f; }
-static void join(char*o,const char*d,const char*n){ if(snprintf(o,1024,"%s%s%s",d,d[0]&&d[strlen(d)-1]=='/'?"":"/",n)>=1024){ eprintf("%s: the path is too long: %s/...\n",me,d); o[0]=0; } }   // 切り詰めた名前で、別のものを触らないように
+static void join(char*o,const char*d,const char*n){ if(snprintf(o,1024,"%s%s%s",d,d[0]&&d[strlen(d)-1]=='/'?"":"/",n)>=1024){ eprintf("%s: the path is too long: %s/...\n",me,d); o[0]=0; } }   // So that a shortened name never touches something else
 static const char*base(const char*p){ const char*b=strrchr(p,'/'); return b&&b[1]?b+1:p; }
 static char**readdir_(const char*d,int*n,int all){ i64 f=open(d,0200000,0); if(f<0){ *n=(int)f; return NULL; } char**r=NULL; int k=0; char b[4096]; i64 m; while((m=getdents(f,b,4096))>0) for(i64 q=0;q<m;){ struct dent*e=(void*)(b+q); q+=e->len; if(!strcmp(e->name,".")||!strcmp(e->name,"..")||(!all&&e->name[0]=='.')) continue; r=realloc(r,(k+1)*8); r[k++]=strdup(e->name); } close(f); sort_ptrs(r,k,strcmp); *n=k; return r?r:malloc(8); }
 static void fmode(u32 m,char*o){ strcpy(o,"----------"); int t=m>>12; o[0]=t==4?'d':t==10?'l':t==2?'c':t==1?'p':'-'; for(int i=0;i<9;i++) if(m>>(8-i)&1) o[1+i]="rwx"[i%3]; }
@@ -22,7 +22,7 @@ static int copyf(const char*a,const char*b){ struct st s; i64 r=opt['a']||opt['P
   if(ISLNK(s.mode)){ char l[1024]; i64 k=readlink(a,l,1023); l[MAX(k,0)]=0; unlink(b); SC(88,l,b,0,0); return 0; } struct st t; if(stat(b,&t)>=0&&t.ino==s.ino){ eprintf("%s: %s and %s are the same file\n",me,a,b); return rc=1; }
   i64 f=open(a,0,0),g=f<0?f:open(b,O_WR|O_CREAT|O_TRUNC,s.mode&0777); if(g<0){ fail(f<0?a:b,g); return 1; } static char bf[65536]; while((r=read(f,bf,65536))>0){ i64 w=write(g,bf,r); if(w!=r){ fail(b,w<0?w:-28); break; } } if(r<0) fail(a,r); close(f); close(g); return rc; }
 static void rm(const char*p){ struct st s; i64 r=lstat(p,&s); if(r<0){ if(!opt['f']) fail(p,r); return; } if(ISDIR(s.mode)){ if(!opt['r']){ eprintf("rm: %s is a directory (use -r)\n",p); rc=1; return; } int n; char**d=readdir_(p,&n,1),b[1024]; for(int i=0;i<n;i++){ join(b,p,d[i]); rm(b); } r=rmdir(p); } else r=unlink(p); if(r<0) fail(p,r); }
-// 正規表現: . * + ? [] ^ $ と \ のみ
+// Regular expressions: only \ and . * + ? [] ^ $
 static const char*re_atom(const char*p){ if(*p=='\\'&&p[1]) return p+2; if(*p=='['){ p++; if(*p=='^') p++; if(*p==']') p++; while(*p&&*p!=']') p++; return *p?p+1:p; } return p+1; }
 static int lc(int c){ return opt['i']&&c>='A'&&c<='Z'?c+32:c; }
 static int re_one(const char*p,char c){ if(!c) return 0; if(*p=='.') return 1; if(*p=='\\'&&p[1]) return p[1]=='d'?c>='0'&&c<='9':p[1]=='s'?c==' '||c=='\t':p[1]=='w'?((c|32)>='a'&&(c|32)<='z')||c=='_'||(c>='0'&&c<='9'):lc(p[1])==lc(c); if(*p=='['){ p++; int n=*p=='^',ok=0; p+=n; do { if(p[1]=='-'&&p[2]&&p[2]!=']'){ ok|=lc(c)>=lc(*p)&&lc(c)<=lc(p[2]); p+=3; } else ok|=lc(*p++)==lc(c); } while(*p&&*p!=']'); return ok!=n; } return lc(*p)==lc(c); }
@@ -43,10 +43,10 @@ static int procs(struct pinfo*o,int max){ int n,k=0; char**d=readdir_("/proc",&n
     snprintf(p,64,"/proc/%s/cmdline",d[i]); f=open(p,0,0); if(f>=0){ i64 r=read(f,x->cmd,199); for(int j=0;j<r-1;j++) if(!x->cmd[j]) x->cmd[j]=' '; close(f); } free(s); } return k; }
 static u64 mem(const char*k){ i64 f=open("/proc/meminfo",0,0); char*s=slurp(f,NULL),*p=strstr(s,k); close(f); return p?atoi(p+strlen(k)+1):0; }
 static void sha(i64 f,const char*n){ static u8 x[65536]; struct sha h; i64 r; sha_init(&h); while((r=read(f,x,65536))>0) sha_add(&h,x,r); sha_end(&h,x); for(int i=0;i<32;i++) printf("%02x",x[i]); printf("  %s\n",n); }
-// calc: 実数の四則・累乗・括弧
+// calc: real numbers with + - * /, powers and parentheses
 static const char*cx; static double cexp_(int); static double cprim(void){ while(*cx==' ') cx++; if(*cx=='('){ cx++; double v=cexp_(0); while(*cx==' ') cx++; if(*cx==')') cx++; return v; } if(*cx=='-'){ cx++; return -cexp_(3); } if(!strncmp(cx,"sqrt",4)){ cx+=4; double v=cprim(); return v<=0?0:root(v,2); } if(!strncmp(cx,"pi",2)){ cx+=2; return 3.14159265358979323846; } if(!((*cx>='0'&&*cx<='9')||*cx=='.')){ eprintf("calc: syntax error at '%s'\n",cx); exit(1); } double v=0,s=1; while(*cx>='0'&&*cx<='9') v=v*10+*cx++-'0'; if(*cx=='.'){ cx++; while(*cx>='0'&&*cx<='9') s/=10,v+=(*cx++-'0')*s; } return v; }
 static double cexp_(int l){ double a=cprim(); for(;;){ while(*cx==' ') cx++; int p=*cx=='+'||*cx=='-'?1:*cx=='*'||*cx=='/'||*cx=='%'?2:*cx=='^'?4:0; if(!p||p<=l) return a; char o=*cx++; double b=cexp_(o=='^'?3:p); if(o=='+') a+=b; if(o=='-') a-=b; if(o=='*') a*=b; if(o=='/') a/=b; if(o=='%') a-=b*(i64)(a/b); if(o=='^'){ double r=1; int n=b<0?-b:b; while(n--) r*=a; a=b<0?1/r:r; } } }
-// edit: 画面エディタ
+// edit: a full-screen editor
 static char**L; static int nl,ex,ey,top,left,dirty; static char*efile,emsg[80];
 static void insl(int at,char*s){ L=realloc(L,(nl+1)*8); memmove(L+at+1,L+at,(nl-at)*8); L[at]=s; nl++; }
 static void draw(int R,int C){ if(ey<top) top=ey; if(ey>=top+R-2) top=ey-R+3; if(ex<left) left=ex; if(ex>=left+C) left=ex-C+1; puts_("\033[?25l\033[H"); for(int i=0;i<R-2;i++){ int y=top+i; puts_("\033[K"); if(y<nl){ int l=strlen(L[y]); for(int x=left;x<l&&x<left+C;x++) putch(L[y][x]=='\t'?' ':L[y][x]); } else puts_("~"); puts_("\r\n"); } printf("\033[7m %s%s  %d:%d  Ctrl-S save  Ctrl-Q quit  Ctrl-K cut line  Ctrl-F find\033[K\033[0m\r\n%s\033[K\033[%d;%dH\033[?25h",efile,dirty?" *":"",ey+1,ex+1,emsg,ey-top+1,ex-left+1); flush(); }
@@ -62,10 +62,10 @@ static int editor(char*fn){ efile=fn; i64 f=open(fn,0,0); if(f>=0){ int l; char*
   tty_raw(&t,0); puts_("\033[2J\033[H"); return 0; }
 static int runwait(char**a){ i64 p=fork(); if(!p){ i64 r=-2; if(strchr(a[0],'/')) r=execve(a[0],a,environ); else { static const char*d[]={"/bin","/linux"}; for(int i=0;i<2;i++){ char b[1024]; join(b,d[i],a[0]); i64 x=execve(b,a,environ); if(x!=-2) r=x; } } fail(a[0],r); exit(127); } int st; waitpid(p,&st,0); return st>>8&255; }
 #define IS(n) (!strcmp(me,n))
-// disk: 保存のようすと、OS のファイルに加えた変更
+// disk: the state of saving, and changes made to system files
 static int disk_word(const char*w){ i64 f=open("/dev/disk",O_WR,0); if(f<0) return f; i64 r=write(f,w,strlen(w)); close(f); return r<0?r:0; }
 static int disk_yes(const char*q){ printf("%s Type yes to go on: ",q); flush(); char*l=readline_fd(0,NULL); if(l&&!strncmp(l,"yes",3)) return 1; printf("Nothing was changed.\n"); return 0; }
-// startup: 起動したときに開くものと、起動の記録。/etc/start = "desktop|shell" と、あれば "hold" (起動画面を 3 秒残す)
+// startup: what opens at the start, and the record of the start. /etc/start = "desktop|shell" and optionally "hold" (keep the start screen for 3 seconds)
 static int startup_log(void){
   i64 f=open("/dev/bootlog",0,0); u64 n; if(f<0) return 1; char*b=slurp(f,&n); close(f); char*l[64]; int k=0; for(char*p=b;*p&&k<64;){ l[k++]=p; p=strchr(p,'\n'); if(!p) break; *p++=0; } if(k<2) return 1; u64 all=atoi(l[0]+6),span=MAX(all,1);
   printf("  start    time  \n"); for(int i=1;i<k;i++){ char*p=l[i]; int d=*p-'0'; i64 a=atoi(p+=2); u64 w=atoi(p=strchr(p,' ')+1); int run=*(p=strchr(p,' ')+1)=='*'; p+=2; char*q=strchr(p,'\t'); if(q) *q++=0; else q="";

@@ -1,4 +1,4 @@
-"""画面カードごとの起動・表示・解像度変更・キーボードの確認"""
+"""Checks start, screen, resolution changes and keyboard with every graphics card"""
 import concurrent.futures as cf, sys, struct
 from vm import VM, R
 N = ("-nodefaults", "-vga", "none")

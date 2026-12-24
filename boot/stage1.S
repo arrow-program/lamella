@@ -1,4 +1,4 @@
-# stage1: BIOS が 0x7c00 に読み込む 512 バイト。stage2 (LBA 1-63) を読み込んで飛ぶだけ。
+# stage1: the 512 bytes the BIOS loads to 0x7c00. Only loads stage2 (LBA 1-63) and jumps to it.
 .code16
 .globl start
 start:

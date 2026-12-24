@@ -1,4 +1,4 @@
-// デバイス: VGA 文字画面 (ANSI エスケープ対応) / シリアル / キーボード / TTY / ATA ディスク
+// Devices: VGA text screen (with ANSI escapes) / serial / keyboard / TTY / ATA disks
 #include "k.h"
 #include "vt.h"
 #define COM 0x3f8
@@ -17,7 +17,7 @@ void con_init(void){
   outb(COM+7,0x5a); have_serial=inb(COM+7)==0x5a; if(have_serial) outb(COM+1,1);
   con.tio=(struct termios)TIO0; con.refs=1; gfx_init(); con.winr=rows; con.winc=cols; vcur();
 }
-// 画面の解像度を変える (/dev/display への書き込み)
+// Change the screen resolution (a write to /dev/display)
 int con_mode(int w,int h){ int e=gfx_mode(w,h); if(e) return e; con.winr=rows; con.winc=cols; splash_redraw(); vcur(); if(con.fgpg) kill_group(con.fgpg,SIGWINCH); gfx_size(&w,&h); in_push(IE_SIZE,0,w,h); return 0; }
 void con_redraw(void){ gfx_redraw(); con_flush(cy*cols+cx,1); }
 
@@ -51,7 +51,7 @@ int tty_poll(struct tty*t){ return t->dead?17:(!t->id||OUTSZ-(t->ow-t->or)>=1024
 i64 tty_read(struct tty*t,u64 u,u64 n,int nb){
   if(!t->id) fs_good(),splash_end();
   if(!n) return 0; struct termios*o=&t->tio;
-  while(current->tty==t->id&&current->pgid!=t->fgpg&&t->fgpg){           // 裏で動くプロセスが読もうとしたら止める
+  while(current->tty==t->id&&current->pgid!=t->fgpg&&t->fgpg){           // Stop a background process that tries to read
     if(current->sig->a[SIGTTIN].handler==1||(current->blocked&SIGBIT(SIGTTIN))) return -EIO;
     kill_group(current->pgid,SIGTTIN); return -ERESTART;
   }
@@ -101,7 +101,7 @@ i64 tty_ioctl(struct tty*t,u64 cmd,u64 a){
 }
 void serial_irq(void){ while(inb(COM+5)&1) tty_input(inb(COM)); }
 
-// ---- 仮想端末: /dev/ptmx を開くと /dev/pts/N ができる ----
+// ---- Virtual terminals: opening /dev/ptmx makes /dev/pts/N ----
 struct tty*tty_of(struct file*f){ int d=f->ino?f->ino->dev:0,n=current->tty; if(f->tty) return f->tty; if(d==DEV_CONS||(d==DEV_TTY&&n==0)) return &con; return d==DEV_TTY&&n>0?ptys[n]:NULL; }
 void tty_put(struct tty*t){ if(!t->id||--t->refs) return; ptys[t->id]=NULL; kfree(t->out); kfree(t); }
 int ptmx_open(struct file*f){
@@ -109,7 +109,7 @@ int ptmx_open(struct file*f){
   t->id=n; t->refs=1; t->winr=25; t->winc=80; t->tio=(struct termios)TIO0; ptys[n]=f->tty=t; pts_node(n-1,1); return 0; }
 int pts_open(struct file*f,int noctty){ struct tty*t=ptys[f->ino->pid+1]; if(!t||t->dead) return -EIO; t->refs++; t->slaves++; t->opened=1; f->tty=t; if(!noctty&&current->sid==current->pid&&current->tty<0){ current->tty=t->id; t->fgpg=current->pgid; } return 0; }
 void pts_close(struct tty*t){ t->slaves--; wakeup(&t->out); poll_wake(); tty_put(t); }
-void ptmx_close(struct tty*t){   // 窓が閉じられた: 中のプログラムに知らせる
+void ptmx_close(struct tty*t){   // The window was closed: tell the programs inside
   t->dead=1; pts_node(t->id-1,0); for(struct task*k=tasks;k;k=k->next) if(k->tty==t->id&&k->leader==k&&k->state!=ZOMBIE){ send_sig(k,SIGHUP); send_sig(k,SIGCONT); } wake(t); wakeup(&t->ow); tty_put(t); }
 i64 ptmx_read(struct tty*t,u64 u,u64 n,int nb){
   while(t->or==t->ow){ if(t->opened&&!t->slaves) return -EIO; if(nb) return -EAGAIN; if(sleep_on(&t->out,0)==-EINTR) return -ERESTART; }
@@ -117,7 +117,7 @@ i64 ptmx_read(struct tty*t,u64 u,u64 n,int nb){
 i64 ptmx_write(struct tty*t,u64 u,u64 n){ for(u64 k=0;k<n;k++){ u8 c; if(copy_from_user(&c,u+k,1)) return k?(i64)k:-EFAULT; tinput(t,c); } return n; }
 int ptmx_poll(struct tty*t){ return 4|(t->or!=t->ow?1:0)|(t->opened&&!t->slaves?16:0); }
 
-// ---- キーボード (スキャンコード set1, JIS / US 配列) ----
+// ---- Keyboard (scan code set 1, JIS / US layout) ----
 int keymap_jp=1;
 static const char us0[]="\0\0331234567890-=\177\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./\0*\0 ";
 static const char us1[]="\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
@@ -148,13 +148,13 @@ void kbd_irq(void){
   }
 }
 
-// ---- ATA PIO (LBA28)。unit: 0 = プライマリ・マスター (起動ディスク)、1-3 = 残り ----
+// ---- ATA PIO (LBA28). unit: 0 = primary master (boot disk), 1-3 = the rest ----
 static int ata_wait(u16 p,int drq){ for(int i=0;i<10000000;i++){ u8 s=inb(p+7); if(s==0xff) return -EIO; if(s&0x80) continue; if(s&0x21) return -EIO; if(!drq||(s&8)) return 0; } return -EIO; }
-// DMA: IDE コントローラーが直接メモリと転送する。1 語ずつ運ぶ PIO より速く、命令を 1 つずつまねる環境で特に効く。使えなければ PIO
+// DMA: the IDE controller copies to and from memory by itself. Faster than PIO, which moves one word at a time, above all where every instruction is imitated. Falls back to PIO
 static int dma=-1; static u16 bm; static u32*prd;
 static void dma_init(void){
   dma=0; for(u32 d=0;d<256;d++){ u32 c=pci_r(d,8),b; if(c>>16!=0x0101||!(c&0x8000)) continue; b=pci_r(d,32); if(!(b&1)||!(b&0xfff0)) continue; if(!(prd=kmalloc(64))) return; pci_w(d,4,(pci_r(d,4)&0xffff)|5); bm=b&0xfff0; dma=1; return; } }
-static int ata_dma(int unit,u32 lba,void*buf,u32 n,int wr){   // n は 128 まで。0=できた 1=PIO でやり直す
+static int ata_dma(int unit,u32 lba,void*buf,u32 n,int wr){   // n up to 128. 0=done 1=try again with PIO
   u64 v=(u64)buf; if(dma<0) dma_init(); if(!dma||v<PHYS||v>=PHYS+0xffff0000ULL||(v&1)) return 1; u32 pa=V2P(v),by=n*512,k=0,c=MIN(by,65536-(pa&65535)); u16 p=unit&2?0x170:0x1f0,ct=p+0x206,q=bm+(unit&2?8:0);
   prd[k++]=pa; prd[k++]=(c&65535)|(c==by?1u<<31:0); if(c<by){ prd[k++]=pa+c; prd[k++]=(by-c)|1u<<31; }
   outb(q,0); outb(q+2,inb(q+2)|6); u32 t=V2P(prd); __asm__ volatile("outl %0,%1"::"a"(t),"Nd"((u16)(q+4))); outb(q,wr?0:8);
@@ -178,16 +178,16 @@ done:
 }
 int disk_busy; int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=ata_rw(0,lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
 int disk_flush(void){ outb(0x1f6,0xe0); if(ata_wait(0x1f0,0)) return -EIO; outb(0x1f7,0xe7); for(int i=0;i<4;i++) inb(0x3f6); return ata_wait(0x1f0,0); }
-static u32 ata_id(int u){   // 大きさ (セクタ数)。ディスクが無い、CD ドライブなどは 0
+static u32 ata_id(int u){   // Size in sectors. 0 for no disk, CD drives and so on
   u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
   outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16;
 out: outb(0x1f6,0xe0); kfree(b); return n; }
-// 2 台目以降の IDE ディスク (読むだけ)。開くたびに探す
+// Second and later IDE disks (read only). Looked for at every open
 static int hdb; u32 hdb_secs,hda_secs;
 int hdb_find(void){ hdb_secs=0; for(int u=1;u<4&&!hdb_secs;u++) if((hdb_secs=ata_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
 int hda_find(void){ return (hda_secs=ata_id(0))?0:-ENXIO; } int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
 int hdb_read(u32 lba,void*b,u32 n){ int e=ata_rw(hdb,lba,b,n,0); outb(0x1f6,0xe0); for(int i=0;i<4;i++) inb(0x3f6); return e; }
 void poweroff(void){ outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
 int disk_dma(void){ return dma; }
-void reboot(void){ wrmsr(0x10,0);   // 時計を 0 に戻し、次の起動で BIOS の時間を測れるようにする
+void reboot(void){ wrmsr(0x10,0);   // Set the clock back to 0 so that the next start can measure the BIOS time
   for(int i=0;i<100000&&(inb(0x64)&2);i++); outb(0x64,0xfe); struct { u16 l; u64 b; } __attribute__((packed)) z={0,0}; __asm__ volatile("lidt %0; int3"::"m"(z)); for(;;); }

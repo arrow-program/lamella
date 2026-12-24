@@ -1,4 +1,4 @@
-# カーネル入口・割り込み・システムコールの低レベル部分 (呼び出し規約は ms_abi)
+# Low-level kernel code: entry, interrupts, system calls (calling convention: ms_abi)
 .section .text.entry,"x"
 .globl _kstart
 _kstart:
@@ -42,7 +42,7 @@ ret_from_fork:
     add $32, %rsp
     jmp ret_to_user
 
-# gs は percpu を読む一瞬だけカーネル用に切り替える。IF=0 なので割り込まれない。
+# gs is switched to the kernel only for the moment percpu is read. IF=0, so nothing interrupts it.
 .globl syscall_entry
 syscall_entry:
     swapgs
@@ -75,7 +75,7 @@ switch_stack:
     pop %rsi; pop %rdi; pop %rbp; pop %rbx
     ret
 
-# int copy_user_raw(void *dst, const void *src, u64 n)  失敗したら 1
+# int copy_user_raw(void *dst, const void *src, u64 n)  1 on failure
 .globl copy_user_raw
 .globl copy_user_insn
 .globl copy_user_fail
@@ -86,7 +86,7 @@ copy_user_raw:
     mov %rdx, %rsi
     mov %r8, %rcx
     shr $3, %rcx
-copy_user_insn:            # ここから copy_user_fail までの例外はコピー失敗として扱う
+copy_user_insn:            # Exceptions from here to copy_user_fail count as a failed copy
     rep movsq
     mov %r8, %rcx
     and $7, %ecx

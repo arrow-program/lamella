@@ -1,34 +1,34 @@
-"""VirtualBox の VM を今の build/lamella.img に入れ替える。保存したファイルは引き継ぎ、古いディスクは消さずに残す。  python tools/vboxupdate.py [VM 名]"""
+"""Replaces the system of a VirtualBox VM with the current build/lamella.img. Saved files are kept, and the old disk is not deleted.  python tools/vboxupdate.py [VM name]"""
 import os, pathlib, re, struct, subprocess, sys, tempfile, time
 R = pathlib.Path(__file__).resolve().parent.parent
 VB = pathlib.Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Oracle/VirtualBox/VBoxManage.exe"
-NEW, OLD = "Lamella", "KasaneOS"   # OLD: 改名前に作った VM
+NEW, OLD = "Lamella", "KasaneOS"   # OLD: a VM made before the new name
 def vb(*a):
     r = subprocess.run([str(VB), *map(str, a)], capture_output=True, text=True, errors="replace")
-    if r.returncode: sys.exit(f"失敗 ({a[0]}): {r.stderr.strip()}")
+    if r.returncode: sys.exit(f"failed ({a[0]}): {r.stderr.strip()}")
     return r.stdout
-def area(f):   # 保存領域の (開始, 大きさ)。stage2 の先頭に書いてある
+def area(f):   # (start, size) of the area for saved files. Written at the start of stage2
     f.seek(512 + 4 + 20); lba, n = struct.unpack("<II", f.read(8)); return lba * 512, n * 512
 def update(name):
     info = vb("showvminfo", name, "--machinereadable")
-    if re.search(r'VMState="(\w+)"', info)[1] not in ("poweroff", "aborted"): sys.exit(f"{name} が動いています。Lamella で poweroff と打ってから、もう一度実行してください。")
+    if re.search(r'VMState="(\w+)"', info)[1] not in ("poweroff", "aborted"): sys.exit(f"{name} is running. Type poweroff in Lamella and run this again.")
     m = re.search(r'^"(.+)-(\d+)-(\d+)"="(.+\.vdi)"', info, re.M | re.I)
-    if not m: sys.exit("VDI ディスクが見つかりません")
+    if not m: sys.exit("No VDI disk was found")
     ctl, port, dev, old = m[1], m[2], m[3], pathlib.Path(m[4].replace("\\\\", "\\")); new = old.with_name(time.strftime("lamella-%Y%m%d-%H%M%S.vdi"))
     with tempfile.TemporaryDirectory(dir=R / "build") as t:
         t = pathlib.Path(t); vb("internalcommands", "converttoraw", old, t / "old.img"); new_ = (R / "build/lamella.img").read_bytes()
         with open(t / "old.img", "r+b") as f, open(R / "build/lamella.img", "rb") as g:
-            (a, n), (b, k), size = area(f), area(g), (t / "old.img").stat().st_size; f.seek(64 * 512); sup = f.read(8192); saved = b"LAMFS1" in (sup[:6], sup[4096:4102])   # saved: 今の形 (kernel/disk.c)
-            if not saved and n == k and a != b and a + n <= size:   # スロットができる前の並び: /home だけ新しい位置へ移す
+            (a, n), (b, k), size = area(f), area(g), (t / "old.img").stat().st_size; f.seek(64 * 512); sup = f.read(8192); saved = b"LAMFS1" in (sup[:6], sup[4096:4102])   # saved: the current format (kernel/disk.c)
+            if not saved and n == k and a != b and a + n <= size:   # layout before there were slots: only /home moves to its new place
                 f.seek(a); d = f.read(n); f.truncate(max(size, b + n)); f.seek(b); f.write(d)
-            elif not saved and (a, n) != (b, k): sys.exit("保存領域の形が違うので引き継げません。何も変更していません。")
+            elif not saved and (a, n) != (b, k): sys.exit("The area for saved files has another layout, so it cannot be kept. Nothing was changed.")
             if not saved: f.seek(64 * 512); f.write(bytes(17 * 512))
-            f.seek(0); f.write(new_[:58 * 512]); f.seek(2048 * 512); f.write(new_[2048 * 512:b])   # 起動部分と OS 本体だけを入れ替える
+            f.seek(0); f.write(new_[:58 * 512]); f.seek(2048 * 512); f.write(new_[2048 * 512:b])   # replace only the boot part and the system
         vb("convertfromraw", t / "old.img", new, "--format", "VDI")
-    vb("modifyvm", name, "--usb-xhci", "on")   # USB メモリからの更新に使う
-    if 'nic1="none"' in vb("showvminfo", name, "--machinereadable"): vb("modifyvm", name, "--nic1", "nat", "--nictype1", "82540EM", "--cableconnected1", "on"); print("ネットワーク (NAT) を使えるようにしました。")   # ネットからの更新に使う
+    vb("modifyvm", name, "--usb-xhci", "on")   # used for updates from a USB stick
+    if 'nic1="none"' in vb("showvminfo", name, "--machinereadable"): vb("modifyvm", name, "--nic1", "nat", "--nictype1", "82540EM", "--cableconnected1", "on"); print("The network (NAT) is now on.")   # used for updates from the internet
     vb("storageattach", name, "--storagectl", ctl, "--port", port, "--device", dev, "--type", "hdd", "--medium", new)
-    print(f"{name} を新しい版にしました (保存したファイルは引き継ぎ)。\n古いディスク {old.name} は、VM のフォルダーに残してあります。")
-    if name == OLD: vb("modifyvm", name, "--name", NEW); print(f"VM の名前を {OLD} から {NEW} に変えました。")
+    print(f"{name} has the new version now (saved files were kept).\nThe old disk {old.name} is still in the folder of the VM.")
+    if name == OLD: vb("modifyvm", name, "--name", NEW); print(f"Renamed the VM from {OLD} to {NEW}.")
 if __name__ == "__main__":
     have = vb("list", "vms"); update(sys.argv[1] if len(sys.argv) > 1 else OLD if f'"{NEW}"' not in have and f'"{OLD}"' in have else NEW)

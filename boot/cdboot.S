@@ -1,4 +1,4 @@
-# CD 用の最初の 1 段: BIOS が CD から 0x7c00 へ読む。ディスクの先頭 32KB (stage1 + stage2) を 0x7e00 へ読むと、stage2 が 0x8000 に来る
+# First stage for CDs: the BIOS loads it from the CD to 0x7c00. Loading the first 32 KB of the disk (stage1 + stage2) to 0x7e00 puts stage2 at 0x8000
 .code16
 .globl start
 start:
@@ -16,7 +16,7 @@ start:
     int $0x13
     jc fail
     mov drive, %dl
-    mov $0xcd00, %si        # stage2 への合図
+    mov $0xcd00, %si        # Tells stage2 where we came from
     ljmp $0, $0x8000
 fail:
     mov $msg, %si

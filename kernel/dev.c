@@ -48,6 +48,7 @@ void tty_input(int c){ tinput(&con,c); }
 static int tready(struct tty*t){ return (t->tio.l&ICANON)?t->lines>0:t->rw!=t->rr; }
 int tty_poll(struct tty*t){ return t->dead?17:(!t->id||OUTSZ-(t->ow-t->or)>=1024?4:0)|(tready(t)?1:0); }
 i64 tty_read(struct tty*t,u64 u,u64 n,int nb){
+  if(!t->id) fs_good();
   if(!n) return 0; struct termios*o=&t->tio;
   while(current->tty==t->id&&current->pgid!=t->fgpg&&t->fgpg){           // 裏で動くプロセスが読もうとしたら止める
     if(current->sig->a[SIGTTIN].handler==1||(current->blocked&SIGBIT(SIGTTIN))) return -EIO;
@@ -148,20 +149,34 @@ void kbd_irq(void){
 
 // ---- ATA PIO (LBA28)。unit: 0 = プライマリ・マスター (起動ディスク)、1-3 = 残り ----
 static int ata_wait(u16 p,int drq){ for(int i=0;i<10000000;i++){ u8 s=inb(p+7); if(s==0xff) return -EIO; if(s&0x80) continue; if(s&0x21) return -EIO; if(!drq||(s&8)) return 0; } return -EIO; }
+// DMA: IDE コントローラーが直接メモリと転送する。1 語ずつ運ぶ PIO より速く、命令を 1 つずつまねる環境で特に効く。使えなければ PIO
+static int dma=-1; static u16 bm; static u32*prd;
+static void dma_init(void){
+  dma=0; for(u32 d=0;d<256;d++){ u32 c=pci_r(d,8),b; if(c>>16!=0x0101||!(c&0x8000)) continue; b=pci_r(d,32); if(!(b&1)||!(b&0xfff0)) continue; if(!(prd=kmalloc(64))) return; pci_w(d,4,(pci_r(d,4)&0xffff)|5); bm=b&0xfff0; dma=1; return; } }
+static int ata_dma(int unit,u32 lba,void*buf,u32 n,int wr){   // n は 128 まで。0=できた 1=PIO でやり直す
+  u64 v=(u64)buf; if(dma<0) dma_init(); if(!dma||v<PHYS||v>=PHYS+0xffff0000ULL||(v&1)) return 1; u32 pa=V2P(v),by=n*512,k=0,c=MIN(by,65536-(pa&65535)); u16 p=unit&2?0x170:0x1f0,ct=p+0x206,q=bm+(unit&2?8:0);
+  prd[k++]=pa; prd[k++]=(c&65535)|(c==by?1u<<31:0); if(c<by){ prd[k++]=pa+c; prd[k++]=(by-c)|1u<<31; }
+  outb(q,0); outb(q+2,inb(q+2)|6); u32 t=V2P(prd); __asm__ volatile("outl %0,%1"::"a"(t),"Nd"((u16)(q+4))); outb(q,wr?0:8);
+  outb(p+2,n); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0xca:0xc8); for(int i=0;i<4;i++) inb(ct); outb(q,(wr?0:8)|1);
+  for(u64 e=now_ns()+5000000000ULL;;){ u8 b=inb(q+2),s=inb(ct); if(b&2) break; if(!(s&0x80)&&(s&0x21)) break; if(!(b&1)&&!(s&0x88)){ outb(q,0); inb(p+7); return 0; } if(now_ns()>e) break; }
+  outb(q,0); outb(q+2,6); inb(p+7); dma=0; kprintf("disk: DMA does not work here, using PIO\n"); outb(ct,6); for(int i=0;i<100;i++) inb(ct); outb(ct,2); ata_wait(p,0); return 1; }
 static int ata_rw(int unit,u32 lba,void*buf,u32 n,int wr){
   u16*b=buf; u16 p=unit&2?0x170:0x1f0,ct=p+0x206;
   while(n){
     u32 k=MIN(n,128); if(ata_wait(p,0)) return -EIO;
-    outb(ct,2); outb(p+6,0xe0|(unit&1)<<4|((lba>>24)&15)); if(unit){ for(int i=0;i<4;i++) inb(ct); if(ata_wait(p,0)) return -EIO; } outb(p+2,k); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0x30:0x20);
+    outb(ct,2); outb(p+6,0xe0|(unit&1)<<4|((lba>>24)&15)); if(unit){ for(int i=0;i<4;i++) inb(ct); if(ata_wait(p,0)) return -EIO; }
+    if(!ata_dma(unit,lba,b,k,wr)){ b+=k*256; goto done; } outb(p+2,k); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0x30:0x20);
     for(int i=0;i<4;i++) inb(ct);
     for(u32 s=0;s<k;s++,b+=256){ if(ata_wait(p,1)) return -EIO; u16*q=b; u64 c=256;
       if(wr) __asm__ volatile("rep outsw":"+S"(q),"+c"(c):"d"(p):"memory"); else __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); }
-    if(wr){ if(ata_wait(p,0)) return -EIO; outb(p+7,0xe7); if(ata_wait(p,0)) return -EIO; }
+done:
+    if(wr){ if(ata_wait(p,0)) return -EIO; if(wr==1){ outb(p+7,0xe7); if(ata_wait(p,0)) return -EIO; } }
     lba+=k; n-=k;
   }
   return 0;
 }
 int disk_rw(u32 lba,void*buf,u32 n,int wr){ return ata_rw(0,lba,buf,n,wr); }
+int disk_flush(void){ outb(0x1f6,0xe0); if(ata_wait(0x1f0,0)) return -EIO; outb(0x1f7,0xe7); for(int i=0;i<4;i++) inb(0x3f6); return ata_wait(0x1f0,0); }
 static u32 ata_id(int u){   // 大きさ (セクタ数)。ディスクが無い、CD ドライブなどは 0
   u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
   outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16;

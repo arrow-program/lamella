@@ -74,15 +74,15 @@ int vfmt(void(*put)(void*,char),void*c,const char*f,va_list ap){
 }
 struct sb { char*b; u64 n,max; }; static void sput(void*c,char x){ struct sb*s=c; if(s->n+1<s->max) s->b[s->n]=x; s->n++; }
 int snprintf(char*b,u64 m,const char*f,...){ struct sb s={b,0,m}; va_list ap; __builtin_va_start(ap,f); vfmt(sput,&s,f,ap); __builtin_va_end(ap); if(m) b[MIN(s.n,m-1)]=0; return s.n; }
-static char ob[8192]; static int on;
-void flush(void){ int o=0; while(o<on){ i64 r=write(1,ob+o,on-o); if(r==-4) continue; if(r<=0) break; o+=r; } on=0; }
+static char ob[8192]; static int on,werr;
+void flush(void){ int o=0; while(o<on){ i64 r=write(1,ob+o,on-o); if(r==-4) continue; if(r<=0){ if(r!=-32) werr=r; break; } o+=r; } on=0; }
 void putch(char c){ ob[on++]=c; if(on==sizeof ob) flush(); }
 void outn(const void*p,u64 n){ const char*s=p; while(n--) putch(*s++); }
 void puts_(const char*s){ outn(s,strlen(s)); }
 static void oput(void*c,char x){ (void)c; putch(x); } static void eput(void*c,char x){ (void)c; write(2,&x,1); }
 int printf(const char*f,...){ va_list ap; __builtin_va_start(ap,f); int n=vfmt(oput,NULL,f,ap); __builtin_va_end(ap); return n; }
 int eprintf(const char*f,...){ flush(); va_list ap; __builtin_va_start(ap,f); int n=vfmt(eput,NULL,f,ap); __builtin_va_end(ap); return n; }
-void exit(int c){ flush(); exit_now(c); for(;;); }
+void exit(int c){ flush(); if(werr){ int e=werr; werr=0; eprintf("write error: %s\n",e==-28?"no space left on the disk":e==-5?"disk error":"the output could not be written"); if(!c) c=1; } exit_now(c); for(;;); }
 char *getenv(const char*n){ u64 l=strlen(n); for(char**e=environ;*e;e++) if(!strncmp(*e,n,l)&&(*e)[l]=='=') return *e+l+1; return NULL; }
 __asm__(".globl sigrest\nsigrest: mov $15,%eax\n syscall\n"); void sigrest(void);
 void sigset(int s,void*h){ u64 a[4]={(u64)h,0x04000000,(u64)sigrest,0}; SC(13,s,a,0,8); }

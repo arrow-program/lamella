@@ -36,5 +36,6 @@ void mouse_byte(u8 b){
 void in_tick(int force){ u32 x,y; if(in_open&&absm==VBOX&&vbox_mouse(&x,&y,force)) moveabs(x,y); }
 
 int in_start(void){
+  fs_good();
   if(in_open) return -EBUSY; int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; in_open=1; qr=qw; pn=0; btn=0; mx=w/2; my=h/2; ps2_start(); absm=vbox_mouse_on(1)?VBOX:vmm_start()?VMMOUSE:REL; in_push(IE_MOVE,0,mx,my); return 0; }
 void in_stop(void){ if(!in_open) return; if(absm==VBOX) vbox_mouse_on(0); if(absm==VMMOUSE) vmw(41,0xf5,0,0,0); in_open=0; con_redraw(); }

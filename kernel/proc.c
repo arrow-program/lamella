@@ -17,7 +17,7 @@ void schedule(void){
     n=NULL;
     for(struct task*t=p->next?p->next:tasks,*s=t;t;){ if(t->state==RUN){ n=t; break; } t=t->next?t->next:tasks; if(t==s) break; }
     if(n) break;
-    __asm__ volatile("sti; hlt; cli");
+    fs_tick(1); __asm__ volatile("sti; hlt; cli");
   }
   if(n==p) return;
   __asm__ volatile("fxsave (%0)"::"r"(FPU(p)):"memory"); __asm__ volatile("fxrstor (%0)"::"r"(FPU(n)));

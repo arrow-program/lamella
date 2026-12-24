@@ -15,10 +15,10 @@ void free_pages(u64 p){
 }
 u64 alloc_pages(int o){
   int k=o; while(k<MAXORD&&fl[k].next==&fl[k]) k++;
-  if(k==MAXORD) return 0;
+  if(k==MAXORD){ if(fs_reclaim(o?~0ULL:64)) return alloc_pages(o); return 0; }   // 読み直せるファイルの中身を手放してから、もう一度
   u64 p=V2P(fl[k].next); fl_del(p);
   while(k>o){ k--; fl_add(k,p+(PGSZ<<k)); }
-  pg(p)->order=o; pg(p)->ref=1; pg(p)->slab=0; free_pages_count-=1ULL<<o;
+  pg(p)->order=o; pg(p)->ref=1; pg(p)->slab=pg(p)->priv=0; free_pages_count-=1ULL<<o;
   memset(P2V(p),0,PGSZ<<o); return p;
 }
 // n ページの連続領域 (2 のべき乗でなくてよい)。余った後ろはすぐ返す
@@ -94,7 +94,7 @@ static int split(struct mm*m,u64 a){
 }
 int mm_unmap(struct mm*m,u64 s,u64 e){
   if(split(m,s)||split(m,e)) return -ENOMEM;
-  for(struct vma**pp=&m->vmas;*pp;){ struct vma*v=*pp; if(v->start>=s&&v->end<=e){ *pp=v->next; vma_free(v); } else pp=&v->next; }
+  for(struct vma**pp=&m->vmas;*pp;){ struct vma*v=*pp; if(v->start>=s&&v->end<=e){ *pp=v->next; if(v->ino&&(v->flags&MAP_SHARED)&&(v->prot&PROT_W)) fs_touch(v->ino); vma_free(v); } else pp=&v->next; }
   u64 va=s,*p; while((p=next_pte(m->cr3,&va,e))){ put_page(ADDR(*p)); *p=0; va+=PGSZ; }
   flush(m); return 0;
 }
@@ -109,7 +109,7 @@ i64 mm_map(struct mm*m,u64 a,u64 len,int prot,int flags,struct inode*ino,u64 off
     if(ok) for(struct vma*v=m->vmas;v;v=v->next) if(v->start<a+len&&v->end>a){ ok=0; break; }
     if(!ok){ a=0x7e0000000000ULL; for(struct vma*v=m->vmas;v;v=v->next){ if(v->end<=a) continue; if(v->start>=a+len) break; a=v->end; } if(a+len>UTOP-PGSZ) return -ENOMEM; }
   }
-  if(!ino&&(flags&MAP_SHARED)){ ino=inode_new(T_REG,0600); if(!ino) return -ENOMEM; ino->size=len; off=0; } else if(ino) iget(ino);
+  if(!ino&&(flags&MAP_SHARED)){ ino=inode_new(T_REG,0600); if(!ino) return -ENOMEM; ino->size=len; ino->vol=1; off=0; } else if(ino) iget(ino);
   struct vma**pp=&m->vmas; while(*pp&&(*pp)->start<a) pp=&(*pp)->next;
   struct vma*n=kmalloc(sizeof*n); if(!n){ if(ino) iput(ino); return -ENOMEM; }
   n->start=a; n->end=a+len; n->prot=prot; n->flags=flags&3; n->ino=ino; n->off=off; n->fend=fend?fend:~0ULL; n->next=*pp; *pp=n;
@@ -136,17 +136,19 @@ int mm_fault(struct mm*m,u64 va,int write,int exec){
   u64 nx=(v->prot&PROT_X)?0:P_NX, w=(v->prot&PROT_W)?P_W:0;
   if(*p&P_P){
     if(!write||(*p&P_W)){ flush(m); return 0; }
-    u64 old=ADDR(*p);
+    u64 old=ADDR(*p); if(v->ino&&(v->flags&MAP_SHARED)&&inode_wpage(v->ino,(v->off+(va-v->start))>>12)!=old) return -EFAULT;
     if((*p&P_COW)&&pg(old)->ref>1){ u64 n=alloc_page(); if(!n) return -ENOMEM; memcpy(P2V(n),P2V(old),PGSZ); put_page(old); old=n; }
     *p=old|P_P|P_U|P_W|nx; flush(m); return 0;
   }
   u64 page;
   if(v->ino){
     u64 off=v->off+(va-v->start);
-    if(v->flags&MAP_SHARED){ if(off>=PGUP(v->ino->size)) return -EFAULT; page=inode_page(v->ino,off>>12,1); if(!page) return -ENOMEM; pg(page)->ref++; }
+    if(v->flags&MAP_SHARED){ if(off>=PGUP(v->ino->size)) return -EFAULT; page=write?inode_wpage(v->ino,off>>12):inode_page(v->ino,off>>12,1); if(page==PGERR) return -EFAULT; pg(page)->ref++; if(!write) w=0; }
     else {
-      page=alloc_page(); if(!page) return -ENOMEM;
-      if(va<v->fend) inode_read(v->ino,P2V(page),off,MIN(PGSZ,v->fend-va));
+      u64 c=!(off&4095)&&va+PGSZ<=v->fend&&off<v->ino->size?inode_page(v->ino,off>>12,0):0; if(c==PGERR) return -EFAULT;
+      if(c&&!write){ pg(c)->ref++; pg(c)->priv=1; *p=c|P_P|P_U|P_COW|nx; return 0; }   // 同じ中身は 1 つだけ持ち、書かれたら複製する
+      if(c) pg(c)->ref++; page=alloc_page(); if(!page){ if(c) put_page(c); return -ENOMEM; } if(c){ memcpy(P2V(page),P2V(c),PGSZ); put_page(c); }
+      else if(va<v->fend&&inode_read(v->ino,P2V(page),off,MIN(PGSZ,v->fend-va))<0){ put_page(page); return -EFAULT; }
     }
   } else { page=alloc_page(); if(!page) return -ENOMEM; }
   *p=page|P_P|P_U|w|nx; return 0;

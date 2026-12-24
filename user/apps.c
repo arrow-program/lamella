@@ -24,8 +24,8 @@ static int term(int c,char**v){
       const char*s=NULL; switch(k){ case K_UP: s="\033[A"; break; case K_DOWN: s="\033[B"; break; case K_RIGHT: s="\033[C"; break; case K_LEFT: s="\033[D"; break; case K_HOME: s="\033[H"; break; case K_END: s="\033[F"; break; case K_PGUP: s="\033[5~"; break; case K_PGDN: s="\033[6~"; break; case K_DEL: s="\033[3~"; break; case K_INS: s="\033[2~"; break; }
       if(s) write(pt,s,strlen(s)); else if(k<256){ char b[2]={27,k}; if(e.mods&M_ALT) write(pt,b,2); else write(pt,b+1,1); } } } }
 
-static void launch(char**a,const char*dir){ if(fork()==0){ if(fork()) exit_now(0); SC(112,0,0,0,0); if(dir) chdir(dir); char p[64]; snprintf(p,64,"/bin/%s",a[0]); execve(p,a,environ); exit_now(127); } int st; waitpid(-1,&st,0); }
-static void present(struct uev*e){ if(e->type==EV_SIZE){ struct req q={RQ_BUF}; q.w=gw; q.h=gh; gui_send(&q); } else gui_damage(0,0,gw,gh); }
+void launch(char**a,const char*dir){ if(fork()==0){ if(fork()) exit_now(0); SC(112,0,0,0,0); if(dir) chdir(dir); char p[64]; snprintf(p,64,"/bin/%s",a[0]); execve(p,a,environ); exit_now(127); } int st; waitpid(-1,&st,0); }
+void present(struct uev*e){ if(e->type==EV_SIZE){ struct req q={RQ_BUF}; q.w=gw; q.h=gh; gui_send(&q); } else gui_damage(0,0,gw,gh); }
 // ---- files ----
 struct ent { char*n; int dir; u32 mode; i64 size,mt; };
 static struct ent*E; static int en,sel,scroll; static char dir[1024],msg[128];
@@ -65,39 +65,5 @@ static int files(int c,char**v){
     if(en>vis){ int h=gh-TOP-FOOT,b=MAX(16,h*vis/en); g_round(&G,gw-9,TOP+(h-b)*scroll/(en-vis),6,b,3,T.btn_line); }
     g_fill(&G,0,gh-FOOT,gw,FOOT,T.panel); g_fill(&G,0,gh-FOOT,gw,1,T.line); char t[160]; if(msg[0]) snprintf(t,160,"%s",msg); else snprintf(t,160,sel>=0?"%d items   1 selected":"%d items",en); g_text(&G,10,gh-20,t,-1,T.dim); present(&e);
     do gui_wait(&e,-1,-1); while(e.type==EV_MOVE||e.type==EV_FOCUS); } }
-// ---- settings ----
-static void put(const char*f,const char*s){ i64 k=open(f,O_RDWR,0); if(k>=0){ write(k,s,strlen(s)); close(k); } }
-static int settings(void){
-  static const char*sz[]={"800x600","1024x768","1280x720","1280x800","1600x900","1920x1080"},*tm[]={"Dots","Smooth","ClearType"},*cl[]={"Blue","Teal"},*hd[]={"Display","Appearance","Keyboard","System"}; static const int Y[]={12,148,282,378},H[]={124,122,84,90};
-  if(gui_open("Settings",440,480,I_SET)) return 1; struct uev e={0}; char err[64]="",b[80];
-  for(;;){
-    if(e.type==EV_CLOSE) return 0; int d[2]={0}; i64 f=open("/dev/display",O_RDWR,0); ioctl(f,0x4c01,d); char now[24]; snprintf(now,24,"%dx%d",d[0],d[1]); char km[4]={0}; i64 k=open("/dev/keymap",0,0); if(k>=0) read(k,km,2),close(k); int jp=km[0]!='u',tx=g_mode,co=g_theme;
-    g_fill(&G,0,0,gw,gh,T.panel); for(int i=0;i<4;i++) g_round(&G,12,Y[i],gw-24,H[i],R_WIN,T.card),g_text(&G,26,Y[i]+10,hd[i],-1,T.text);
-    for(int i=0;i<6;i++) if(ui_button(&e,26+i%3*130,Y[0]+38+i/3*38,122,30,sz[i],!strcmp(sz[i],now))){ i64 r=write(f,sz[i],strlen(sz[i])); if(r<0) snprintf(err,64,"%s is not available here",sz[i]); else err[0]=0,snprintf(now,24,"%s",sz[i]); } close(f);
-    const char*t=err[0]?err:now; g_text(&G,gw-28-g_textw(t,-1),Y[0]+10,t,-1,err[0]?T.danger:T.dim);
-    for(int i=0;i<(g_smooth()?3:1);i++) if(ui_button(&e,26+i*130,Y[1]+38,122,30,tm[i],g_mode==i)) tx=i;
-    for(int i=0;i<2;i++) if(ui_button(&e,26+i*130,Y[1]+76,122,30,cl[i],g_theme==i)) co=i;
-    if(tx!=g_mode||co!=g_theme){ snprintf(b,80,"text %d\ncolor %d\n",tx,co); i64 o=open("/home/.desktop",O_WR|O_CREAT|O_TRUNC,0644); write(o,b,strlen(b)); close(o); struct req q={RQ_THEME}; gui_send(&q); }
-    if(ui_button(&e,26,Y[2]+38,122,30,"Japanese",jp)) put("/dev/keymap","jp"),e.type=EV_NONE,jp=2; if(ui_button(&e,156,Y[2]+38,122,30,"US",!jp)) put("/dev/keymap","us"),jp=3; if(jp>1){ e.type=EV_NONE; continue; }   // 変えたら読み直して描く
-    u64 s[14]={0}; SC(99,s,0,0,0); struct cur cu; upd_cur(&cu); snprintf(b,80,"Lamella %s   up %d min",cu.ver,(int)(s[0]/60)); g_text(&G,26,Y[3]+34,b,-1,T.dim); snprintf(b,80,"Memory  %d MB used of %d MB",(int)((s[4]-s[5])>>20),(int)(s[4]>>20)); g_text(&G,26,Y[3]+56,b,-1,T.dim); if(ui_button(&e,gw-148,Y[3]+48,122,30,"Update...",0)){ char*q[]={"updater",NULL}; launch(q,NULL); } present(&e);
-    do gui_wait(&e,-1,-1); while(e.type==EV_MOVE); } }
-// ---- updater ----
-static int upct; static void uprog(int p,const char*w){ if(p==upct) return; upct=p; char b[40]; int x=20,y=150,W=gw-40; snprintf(b,40,"%s  %d%%",w,p); g_fill(&G,0,y-30,gw,60,T.panel); g_text(&G,x,y-26,b,-1,T.text); g_round(&G,x,y,W,12,6,T.field); if(p>3) g_round(&G,x,y,W*p/100,12,6,T.acc); gui_damage(0,y-30,gw,60); }
-static void lines(int x,int y,int w,const char*s,u32 c){ while(*s){ int n=g_fit(s,-1,w,NULL),k=n; if(s[n]) while(k&&s[k]!=' ') k--; if(!k) k=n?n:1; g_text(&G,x,y,s,k,c); s+=k; while(*s==' ') s++; y+=20; } }
-static int newer(struct upd*u,struct cur*k){ return u->h.build>k->build?1:2; }
-static int updater(void){
-  if(gui_open("Update",420,250,I_RESTART)) return 1; struct uev e={0}; struct upd u; struct cur k; upd_cur(&k); int st=upd_find(&u,NULL)?0:newer(&u,&k),online=0,sg=0; const char*err=NULL; char b[120];   // st: 0=無い 1=新しい版あり 2=同じか古い 3=入れた 4=失敗
-  for(;;){
-    if(st==1&&(sg=upd_signed(&u.h))<0){ upd_close(&u); st=4; err="The signature of this update is wrong."; }
-    if(e.type==EV_CLOSE) return 0; int y=gh-46,go=0; g_fill(&G,0,0,gw,gh,T.panel); g_icon(&G,20,20,2,I_LOGO); snprintf(b,120,"This system: Lamella %s",k.ver); g_text(&G,66,18,b,-1,T.dim);
-    const char*t=b; if(st==0) t=!strcmp(k.state,"fellback")?"The last update did not start, so Lamella went back.":online?"No update was found.":"No update on a USB memory."; if(st==1) snprintf(b,120,"Lamella %s is ready to install",u.h.ver); if(st==2) t="This system is up to date."; if(st==3) t="Installed. Restart to use the new version."; if(st==4) t="The update failed. Nothing was changed."; g_text(&G,66,38,t,-1,st==4?T.danger:T.text);
-    if(st==1){ snprintf(b,120,"From %s, %s",u.from,sg?"signed":"NOT signed"); g_text(&G,66,58,b,-1,sg?T.dim:T.danger); }
-    lines(20,86,gw-40,st==0?online&&err?err:"Look on the internet, or put lamella.upd on a USB memory (FAT32 or exFAT) and plug it in.":st==1?u.h.note:st==3?"If it does not start, Lamella goes back to this version by itself.":st==4&&err?err:"",T.dim);
-    if(st==1&&ui_button(&e,20,y,122,30,"Install",1)) go=1; if(st==3&&ui_button(&e,20,y,122,30,"Restart now",1)){ char*q[]={"reboot",NULL}; launch(q,NULL); }
-    if((st==0||st==2||st==4)&&ui_button(&e,20,y,122,30,"Check online",st==0)) go=2;
-    if(k.obuild&&st!=3){ snprintf(b,120,"Go back to %s",k.over); if(ui_button(&e,152,y,142,30,b,0)){ err=upd_switch(); st=err?4:3; e.type=EV_NONE; continue; } }
-    if(ui_button(&e,gw-112,y,92,30,st==3?"Later":"Close",0)) return 0; if(go==2){ g_fill(&G,0,34,gw,y-34,T.panel); g_icon(&G,20,20,2,I_LOGO); g_text(&G,66,18,"",-1,T.dim); g_text(&G,66,38,"Looking on the internet...",-1,T.text); } present(&e);
-    if(go==2){ if(st==2) upd_close(&u); struct upd n; int has=!upd_find(&u,NULL); err=upd_net_find(&n); online=1; if(!err&&(!has||n.h.build>u.h.build)){ if(has) upd_close(&u); u=n; has=1; } st=has?newer(&u,&k):0; e.type=EV_NONE; continue; }
-    if(go){ upct=-1; err=u.net?upd_net_load(&u,uprog):NULL; if(!err) err=upd_install(&u,uprog); st=err?4:3; upd_cur(&k); e.type=EV_NONE; continue; }
-    do gui_wait(&e,-1,-1); while(e.type==EV_MOVE); } }
-int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); eprintf("usage: term | files | settings | network\n"); return 1; }
+int settings(int c,char**v); int updater(void);   // settings.c
+int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(c,v); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); eprintf("usage: term | files | settings | network\n"); return 1; }

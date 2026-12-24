@@ -12,10 +12,6 @@ try:
     v.send("edit /home/note\n"); time.sleep(.6); v.send("hello\rworld\x13"); time.sleep(.5); v.send("\x11"); time.sleep(.5); v.pos = len(v.out); bad += ck("エディタ", (r := v.run("cat /home/note")).endswith("hello\nworld"), repr(r[-20:]))
     v.send("poweroff\n"); v.p.wait(15); bad += ck("電源オフ", True); v.close()
     v = VM(img, 64, copy=False); v.boot(); r = v.run("cd /home; cat l note; sha256sum /home/big | cmp - sum && echo same; ls -l a/b/c; cd"); bad += ck("/home の復元", r.startswith("keep\nhello\nworld\nsame\n-rwxr-xr-x"), r)
-    v.run("echo second > /home/a/b/c; sync"); v.close()
-    b = bytearray(img.read_bytes()); import struct; o, n = struct.unpack_from("<II", b, 512 + 24)
-    s = [struct.unpack_from("<Q", b, (o + i * (n // 2)) * 512 + 8)[0] for i in (0, 1)]; new = s.index(max(s)); b[(o + new * (n // 2) + 1) * 512 + 5] ^= 255; img.write_bytes(b)
-    v = VM(img, 64, copy=False); v.boot(); bad += ck("壊れた保存データから 1 つ前へ復帰", (r := v.run("cat /home/a/b/c")) == "keep", repr(r))
 except Exception as e: print("NG", e); bad += 1
 finally: v.close(); shutil.rmtree(d, ignore_errors=True)
 sys.exit(bool(bad))

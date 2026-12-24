@@ -26,7 +26,7 @@ static void damage_minus(struct rect a,struct rect b){ struct rect i; if(!r_and(
 // ---- 描画 ----
 static const u16 cur[19]={0x8000,0xc000,0xa000,0x9000,0x8800,0x8400,0x8200,0x8100,0x8080,0x8040,0x83e0,0x9200,0xa900,0xc900,0x8480,0x0480,0x0240,0x0240,0x0180},
  curf[19]={0,0,0x4000,0x6000,0x7000,0x7800,0x7c00,0x7e00,0x7f00,0x7f80,0x7c00,0x6c00,0x4600,0x0600,0x0300,0x0300,0x0180,0x0180,0};
-static struct rect curr(void){ return (struct rect){mx,my,12,19}; }
+static struct rect curr(void){ return (struct rect){mx,my,12<<g_big,19<<g_big}; }
 static struct win*top(void){ for(int i=nw-1;i>=0;i--) if(!W[i]->min) return W[i]; return NULL; }
 static void hills(void){ // 重なる薄い層の壁紙。各列の境目の高さだけを覚えておく
   for(int k=0;k<4;k++){ hill[k]=realloc(hill[k],sw*2); int per=sw*(5+k*2)/6+1,ph=sw*(k*37%100)/100,amp=sh*(9-k)/100,base=sh*(34+k*17)/100;
@@ -67,7 +67,7 @@ static void visit(struct surf*s,struct rect r,int k){
 static void paint(void){
   for(int d=0;d<nd;d++){ struct rect r=dm[d]; int step=MAX(1,scrn/r.w);
     for(int y=r.y;y<r.y+r.h;y+=step){ struct rect b={r.x,y,r.w,MIN(step,r.y+r.h-y)},c; struct surf s={scr,b.w,b.x,b.y,b}; visit(&s,b,0);
-      if(r_and(b,curr(),&c)) for(int yy=c.y;yy<c.y+c.h;yy++) for(int xx=c.x;xx<c.x+c.w;xx++){ int m=0x8000>>(xx-mx),l=yy-my; u32*p=scr+(i64)(yy-b.y)*b.w+xx-b.x; if(cur[l]&m) *p=0x0a1216; else if(curf[l]&m) *p=0xffffff; }
+      if(r_and(b,curr(),&c)) for(int yy=c.y;yy<c.y+c.h;yy++) for(int xx=c.x;xx<c.x+c.w;xx++){ int m=0x8000>>((xx-mx)>>g_big),l=(yy-my)>>g_big; u32*p=scr+(i64)(yy-b.y)*b.w+xx-b.x; if(cur[l]&m) *p=0x0a1216; else if(curf[l]&m) *p=0xffffff; }
       struct { u64 buf; int st,x,y,w,h,pad; } q={(u64)scr,b.w,b.x,b.y,b.w,b.h,0}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; } }
   nd=0; }
 

@@ -2,7 +2,7 @@
 import socket, subprocess, time, re, pathlib, tempfile, shutil, os
 R = pathlib.Path(__file__).resolve().parent.parent
 class VM:
-    def __init__(s, img=None, mem=128, copy=True, extra=()):
+    def __init__(s, img=None, mem=128, copy=True, extra=(), drive=None):
         s.dir = pathlib.Path(tempfile.mkdtemp(prefix="lamella-")); s.img = pathlib.Path(img or R / "build/test.img")
         if copy: shutil.copy(s.img, s.dir / "t.img"); s.img = s.dir / "t.img"
         ps = []
@@ -10,7 +10,7 @@ class VM:
             k = socket.socket(); k.bind(("127.0.0.1", 0)); ps.append(k)
         a, b = [k.getsockname()[1] for k in ps]; [k.close() for k in ps]
         s.t0 = time.time()
-        s.p = subprocess.Popen([R / "tools/qemu/qemu-system-x86_64.exe", "-m", str(mem), "-drive", f"file={s.img},format=raw,if=ide", "-display", "none", "-no-reboot", "-net", "none", "-d", "cpu_reset", "-D", s.dir / "cpu.log", *extra,
+        s.p = subprocess.Popen([R / "tools/qemu/qemu-system-x86_64.exe", "-m", str(mem), *(drive or ("-drive", f"file={s.img},format=raw,if=ide")), "-display", "none", "-no-reboot", "-net", "none", "-d", "cpu_reset", "-D", s.dir / "cpu.log", *extra,
             "-serial", f"tcp:127.0.0.1:{a},server=on,wait=on", "-monitor", f"tcp:127.0.0.1:{b},server=on,wait=off"], stderr=subprocess.PIPE)
         s.s, s.m = s.conn(a), s.conn(b); s.out = ""
     def conn(s, port):

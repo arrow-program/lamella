@@ -4,17 +4,20 @@ static void span(u32*p,int n,u32 c){ if(n&&((u64)p&4)) *p++=c,n--; u64 q=n>>1; _
 void g_fill(struct surf*s,int x,int y,int w,int h,u32 c){ struct rect r; if(!r_and((struct rect){x,y,w,h},s->c,&r)) return; u32*p=s->px+(i64)(r.y-s->oy)*s->stride+r.x-s->ox; for(int i=0;i<r.h;i++,p+=s->stride) span(p,r.w,c); }
 void g_frame(struct surf*s,int x,int y,int w,int h,u32 c){ g_fill(s,x,y,w,1,c); g_fill(s,x,y+h-1,w,1,c); g_fill(s,x,y+1,1,h-2,c); g_fill(s,x+w-1,y+1,1,h-2,c); }
 struct theme T; int g_theme=-1; u32 g_ink;
-static const struct theme themes[2]={
+static const struct theme themes[3]={
  { // 0 = ロゴの青
   .desk={0x0d1830,0x122040,0x1a3461,0x28528f,0x4a8fce}, .bar=0x0f1a33, .bar_line=0x2b3d63, .tab=0x1f2d4e, .panel=0x262c3a, .card=0x2f3749, .field=0x1e2430, .line=0x46516a, .text=0xf2f6fc, .dim=0xa9b7cf,
   .acc=0x5aa9e6, .pri=0x8fd0ff, .on=0x0d1626, .btn=0x3a4459, .btn_line=0x8391ab, .off=0x343d52, .off_text=0xb4c0d4, .edge=0x4a566f, .danger=0xff8a75, .term=0x10141f, .i1=0x3d7fc4, .i2=0x8fd0ff, .i3=0xdceffd },
  { // 1 = 青緑
   .desk={0x0c2022,0x102a2c,0x16464a,0x1f7470,0x4fb3a6}, .bar=0x0d2224, .bar_line=0x285052, .tab=0x1b3a3c, .panel=0x262c3a, .card=0x2f3749, .field=0x1e2430, .line=0x46516a, .text=0xf1f8f6, .dim=0xa9bfbe,
-  .acc=0x20a096, .pri=0x6edccd, .on=0x081a1a, .btn=0x3a4459, .btn_line=0x8391ab, .off=0x343d52, .off_text=0xb4c4c6, .edge=0x4a566f, .danger=0xff8a75, .term=0x0f1719, .i1=0x20857c, .i2=0x6edccd, .i3=0xd6f6ef } };
+  .acc=0x20a096, .pri=0x6edccd, .on=0x081a1a, .btn=0x3a4459, .btn_line=0x8391ab, .off=0x343d52, .off_text=0xb4c4c6, .edge=0x4a566f, .danger=0xff8a75, .term=0x0f1719, .i1=0x20857c, .i2=0x6edccd, .i3=0xd6f6ef },
+ { // 2 = 高コントラスト
+  .desk={0x000000,0x000000,0x101010,0x1c1c1c,0x303030}, .bar=0x000000, .bar_line=0xffffff, .tab=0x1a1a1a, .panel=0x000000, .card=0x101010, .field=0x000000, .line=0xffffff, .text=0xffffff, .dim=0xe6e6e6,
+  .acc=0x4ce0ff, .pri=0xffe600, .on=0x000000, .btn=0x000000, .btn_line=0xffffff, .off=0x262626, .off_text=0xffffff, .edge=0xffffff, .danger=0xff9d8a, .term=0x000000, .i1=0x4ce0ff, .i2=0xffe600, .i3=0xffffff } };
 void theme_set(int i){ g_theme=i; T=themes[i]; }
 u32 g_blend(u32 b,u32 c,int a){ int v=255-a; return ((c>>16&255)*a+(b>>16&255)*v)/255<<16|((c>>8&255)*a+(b>>8&255)*v)/255<<8|((c&255)*a+(b&255)*v)/255; }
 // 半径 r の左上の角で、画素 (x,y) が円の内側に入る割合 (0-255)。1 画素を 4x4 に分けて数え、結果は覚えておく
-int g_cov(int r,int x,int y){ static u8 t[12][144],done[12]; if(x<0||y<0) return 0; if(x>=r||y>=r) return 255; if(!done[r]){ done[r]=1; for(int j=0;j<r;j++) for(int i=0;i<r;i++){ int n=0; for(int k=0;k<16;k++){ int a=8*(i-r)+k%4*2+1,b=8*(j-r)+k/4*2+1; n+=a*a+b*b<=64*r*r; } t[r][j*12+i]=n*255/16; } } return t[r][y*12+x]; }
+int g_cov(int r,int x,int y){ static u8 t[24][576],done[24]; if(r>23) r=23; if(x<0||y<0) return 0; if(x>=r||y>=r) return 255; if(!done[r]){ done[r]=1; for(int j=0;j<r;j++) for(int i=0;i<r;i++){ int n=0; for(int k=0;k<16;k++){ int a=8*(i-r)+k%4*2+1,b=8*(j-r)+k/4*2+1; n+=a*a+b*b<=64*r*r; } t[r][j*24+i]=n*255/16; } } return t[r][y*24+x]; }
 static void corners(struct surf*s,int x,int y,int w,int h,int r,u32 c,int ring){ for(int q=0;q<4;q++){ struct rect o,b={q&1?x+w-r:x,q&2?y+h-r:y,r,r}; if(!r_and(b,s->c,&o)) continue; for(int yy=o.y;yy<o.y+o.h;yy++) for(int xx=o.x;xx<o.x+o.w;xx++){ int i=q&1?x+w-1-xx:xx-x,j=q&2?y+h-1-yy:yy-y,a=ring?255-g_cov(r-1,i-1,j-1):g_cov(r,i,j); u32*p=s->px+(i64)(yy-s->oy)*s->stride+xx-s->ox; if(a) *p=g_blend(*p,c,a); } } }
 void g_round(struct surf*s,int x,int y,int w,int h,int r,u32 c){ g_fill(s,x,y+r,w,h-2*r,c); g_fill(s,x+r,y,w-2*r,r,c); g_fill(s,x+r,y+h-r,w-2*r,r,c); corners(s,x,y,w,h,r,c,0); }
 void g_ring(struct surf*s,int x,int y,int w,int h,int r,u32 c){ corners(s,x,y,w,h,r,c,1); }   // 四角い枠の角を、丸い枠に見えるように埋める

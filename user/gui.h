@@ -16,7 +16,7 @@ struct rect { int x,y,w,h; };
 // 絵を描く先。px は画面上の (ox,oy) に当たる点を指し、c の外には描かない
 struct surf { u32 *px; int stride,ox,oy; struct rect c; };
 void g_init(void); void g_fill(struct surf*,int x,int y,int w,int h,u32 col); void g_frame(struct surf*,int x,int y,int w,int h,u32 col); void g_round(struct surf*,int x,int y,int w,int h,int r,u32 col); void g_ring(struct surf*,int x,int y,int w,int h,int r,u32 col); u32 g_blend(u32 under,u32 over,int a); int g_cov(int r,int x,int y);
-void g_text(struct surf*,int x,int y,const char*s,int n,u32 fg); void g_char(struct surf*,int x,int y,int c,u32 fg,u32 bg); extern int g_mode; int g_smooth(void); int g_textw(const char*s,int n); int g_fit(const char*s,int n,int px,int*w); int r_and(struct rect a,struct rect b,struct rect*o);
+void g_text(struct surf*,int x,int y,const char*s,int n,u32 fg); void g_title(struct surf*,int x,int y,const char*s,u32 fg); void g_char(struct surf*,int x,int y,int c,u32 fg,u32 bg); extern int g_mode; int g_smooth(void); int g_textw(const char*s,int n); int g_fit(const char*s,int n,int px,int*w); int r_and(struct rect a,struct rect b,struct rect*o);
 // アプリ側
 extern struct surf G; extern int gw,gh;
 int gui_open(const char*title,int w,int h,int icon); int gui_wait(struct uev*e,int fd,int ms); void gui_damage(int x,int y,int w,int h); void gui_title(const char*); void gui_send(struct req*);
@@ -31,6 +31,6 @@ struct theme { u32 desk[5],            // 壁紙の層 (奥から)
   off,off_text,edge,                   // 後ろの窓の題名、その文字、その枠
   danger,term,                         // 閉じる・誤り、端末の地
   i1,i2,i3; };                         // アイコンの濃・中・淡
-extern struct theme T; extern int g_theme; extern u32 g_ink; void theme_set(int i);
+extern struct theme T; extern int g_theme, g_big; extern u32 g_ink; void theme_set(int i);
 enum { R_WIN=8, R_BTN=6 };             // 角の丸み
 enum { I_APP, I_TERM, I_FILES, I_SET, I_CONSOLE, I_RESTART, I_POWER, I_DOC, I_LOGO, I_NET, I_MAX }; void g_icon(struct surf*,int x,int y,int u,int kind);

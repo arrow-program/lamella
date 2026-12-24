@@ -46,7 +46,7 @@ int strncmp(const char*,const char*,u64); char *strcpy(char*,const char*);
 int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
 
 // ---- mm.c ----
-struct page { u32 ref; u8 order, free, slab, pad; };
+struct page { u32 ref; u8 order, free, slab, priv; };   // priv: 書き込みで複製する約束で、プログラムへそのまま見せたことがある
 extern struct page *pages; extern u64 npages, free_pages_count, total_pages_count;
 void mm_init(void);
 u64 alloc_pages(int order); u64 alloc_range(u64 n); void free_range(u64 p, u64 n);            // 物理アドレス (0 = メモリ不足)。中身はゼロ
@@ -70,28 +70,34 @@ int zero_user(u64, u64);
 
 // ---- fs.c ----
 enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
-enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON };
-struct dentry { struct dentry *next; struct inode *ino; u64 seq; char name[]; };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES };
+struct dentry { struct dentry *next; struct inode *ino; u64 seq; u8 sys; char name[]; };   // sys: OS 本体に入っていた名前
+struct ext { u32 at, blk, n; }; struct gone { struct gone *next; char name[]; };   // ファイルの at ページ目から n ページが、ブロック blk から / 消した OS のファイル名
 struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
-  u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe; };
+  u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe;
+  struct dentry *last, *cur; struct gone *gone; struct ext *ext; u32 nx, cx, nd, chgs, hid; u8 vol, base, mod, attr, ins, hom; u32 sys; u8 *mem; u64 bsz; struct inode *ln, *lp; };   // vol: 保存しない  base: 中身の先頭 bsz バイトは OS 本体の中 (ディスクの sys から、または mem)。残りは kernel/disk.c
 struct pipe { u8 *buf; u32 r, w, readers, writers; };
 #define PIPESZ 65536
 struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; struct sock *sk; };
 #define NFD 256
 struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
 extern struct inode *root;
-void fs_init(void); void fs_load_tar(u8*, u64);
+void fs_init(void); void fs_load_tar(u8*, u64, u32 lba); void fs_built(void);
 struct inode *inode_new(int type, u32 mode); void iput(struct inode*); struct inode *iget(struct inode*);
 int namei(struct inode *base, const char *path, int follow, struct inode **out);
 int nameip(struct inode *base, const char *path, struct inode **parent, char *last);
 struct inode *dir_find(struct inode*, const char*); int dir_add(struct inode*, const char*, struct inode*); int dir_del(struct inode*, const char*);
-u64 inode_page(struct inode*, u64 idx, int alloc); i64 inode_read(struct inode*, void*, u64 off, u64 n);
-i64 inode_write(struct inode*, const void*, u64 off, u64 n); void inode_trunc(struct inode*, u64);
+#define PGERR 1ULL
+u64 inode_page(struct inode*, u64 idx, int alloc); u64 inode_wpage(struct inode*, u64 idx); i64 inode_read(struct inode*, void*, u64 off, u64 n);
+i64 inode_write(struct inode*, const void*, u64 off, u64 n); int inode_trunc(struct inode*, u64); void inode_free(struct inode*);
 int inode_path(struct inode*, char*, int max);
 i64 file_read(struct file*, u64 ubuf, u64 n, i64 off); i64 file_write(struct file*, u64 ubuf, u64 n, i64 off);
 int file_poll(struct file*); void file_put(struct file*); struct file *file_new(void);
 i64 sys_open(struct inode*, const char*, int flags, u32 mode); i64 sys_getdents(struct file*, u64, u64); i64 sys_pipe(u64, int);
-int home_save(void); void home_load(void);
+void put_file(const char *path, int type, u32 mode, const char *link);
+// ---- disk.c ----
+int fs_boot_disk(void); void fs_mount(void); int fs_sync(void); void fs_tick(int idle); void fs_touch(struct inode*); int fs_move(struct inode*, int vol); void fs_confirm(void); void fs_good(void);
+u64 fs_reclaim(u64 pages); u64 fs_cached(void); u64 fs_free(u64 *total); int fs_info(char*, int); int fs_changes(char*, int); int fs_cmd(const char*);
 
 // ---- proc.c ----
 enum { RUN, SLEEP, STOPPED, ZOMBIE };
@@ -132,10 +138,10 @@ enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE };
 extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); void mouse_byte(u8);
 void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
-int disk_rw(u32 lba, void*, u32 n, int write); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
+int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=確実に書く 2=あとで disk_flush */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
 struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs; };
 enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8 };   // 試し起動 / Shift で 1 回だけ / 新しい版が動かず戻った
-struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip; u8 pad[108]; };   // skip: 入れなかった組 (user/upd.h)
+struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs; u8 pad[104]; };   // skip: 入れなかった組 (user/upd.h) fs: 読める保存の形 (0=0.3 まで 1=kernel/disk.c)
 // 更新ファイルとスロットの先頭
 #define BOOTHDR ((struct uhdr*)P2V(0x5200))
 #define BOOT ((struct bootinfo*)P2V(0x5000))

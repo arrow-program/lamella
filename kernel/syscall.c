@@ -31,25 +31,26 @@ static i64 renameat(i64 f1,u64 u1,i64 f2,u64 u2){
   PATH(p,u1); PATH(q,u2); struct inode*d,*a=NULL,*b=NULL,*i=NULL,*o=NULL; char l1[256],l2[256]; int r=dirfd(f1,p,&d); if(!r) r=nameip(d,p,&a,l1); if(!r) r=dirfd(f2,q,&d); if(!r) r=nameip(d,q,&b,l2); kfree(p); kfree(q);
   if(!r&&(a->proc||b->proc)) r=-EACCES; if(!r&&!(i=dir_find(a,l1))) r=-ENOENT;
   if(!r&&i->type==T_DIR) for(struct inode*x=b;;x=x->parent){ if(x==i){ r=-EINVAL; break; } if(x==root||!x->parent) break; }
-  if(!r&&(o=dir_find(b,l2))){ if(o==i) goto out; if(o->type==T_DIR&&i->type!=T_DIR) r=-EISDIR; else if(o->type!=T_DIR&&i->type==T_DIR) r=-ENOTDIR; else if(o->type==T_DIR&&o->kids) r=-ENOTEMPTY; else dir_del(b,l2); }
+  if(!r&&(o=dir_find(b,l2))&&o==i) goto out; if(!r) r=fs_move(i,b->vol);   // 先に確かめる。失敗しても元のまま残る
+  if(!r&&o){ if(o->type==T_DIR&&i->type!=T_DIR) r=-EISDIR; else if(o->type!=T_DIR&&i->type==T_DIR) r=-ENOTDIR; else if(o->type==T_DIR&&o->kids) r=-ENOTEMPTY; else dir_del(b,l2); }
   if(!r){ dir_del(a,l1); r=dir_add(b,l2,i); }
 out: iput(a); iput(b); iput(i); iput(o); return r;
 }
 static i64 linkat(i64 f1,u64 u1,i64 f2,u64 u2){
   PATH(p,u1); PATH(q,u2); struct inode*d,*i=NULL,*b=NULL,*o; char l[256]; int r=dirfd(f1,p,&d); if(!r) r=namei(d,p,0,&i); if(!r) r=dirfd(f2,q,&d); if(!r) r=nameip(d,q,&b,l); kfree(p); kfree(q);
-  if(!r&&i->type==T_DIR) r=-EPERM; if(!r&&b->proc) r=-EACCES; if(!r&&(o=dir_find(b,l))){ iput(o); r=-EEXIST; } if(!r) r=dir_add(b,l,i); iput(i); iput(b); return r;
+  if(!r&&i->type==T_DIR) r=-EPERM; if(!r&&b->proc) r=-EACCES; if(!r&&(o=dir_find(b,l))){ iput(o); r=-EEXIST; } if(!r) r=fs_move(i,b->vol); if(!r) r=dir_add(b,l,i); iput(i); iput(b); return r;
 }
 static i64 readlinkat(i64 fd,u64 up,u64 u,u64 n){ PATH(p,up); struct inode*d,*i; int r=dirfd(fd,p,&d); if(!r) r=namei(d,p,0,&i); kfree(p); if(r) return r; if(i->type!=T_LNK){ iput(i); return -EINVAL; } n=MIN(n,strlen(i->link)); r=copy_to_user(u,i->link,n); iput(i); return r?r:(i64)n; }
 static i64 with(i64 fd,u64 up,int op,u64 a,int nofollow){ // 0=access 1=chmod 2=utime 3=truncate 4=chdir 5=存在確認
   PATH(p,up); struct inode*d,*i; int r=dirfd(fd,p,&d); if(!r) r=namei(d,p,!nofollow,&i); kfree(p); if(r) return r;
-  switch(op){ case 0: if((a&1)&&i->type==T_REG&&!(i->mode&0111)) r=-EACCES; break; case 1: i->mode=(i->mode&~07777)|(a&07777); break;
-  case 2: i->mtime=a; break; case 3: if(i->type!=T_REG||i->proc) r=-EINVAL; else inode_trunc(i,a); break;
+  switch(op){ case 0: if((a&1)&&i->type==T_REG&&!(i->mode&0111)) r=-EACCES; break; case 1: i->mode=(i->mode&~07777)|(a&07777); i->attr=1; fs_touch(i); break;
+  case 2: i->mtime=a; fs_touch(i); break; case 3: if(i->type!=T_REG||i->proc) r=-EINVAL; else r=inode_trunc(i,a); break;
   case 4: if(i->type!=T_DIR) r=-ENOTDIR; else { iput(CWD); CWD=i; return 0; } break; }
   iput(i); return r;
 }
 static i64 utimens(i64 fd,u64 up,u64 ts,int fl){
   u64 t[4],w=wall_ns(); if(ts){ if(copy_from_user(t,ts,32)) return -EFAULT; if(t[3]==0x3ffffffe){ return 0; } if(t[3]!=0x3fffffff) w=t[2]*1000000000+t[3]; }
-  if(!up){ FD((u32)fd); if(f->ino) f->ino->mtime=w; return 0; } return with(fd,up,2,w,fl&0x100);
+  if(!up){ FD((u32)fd); if(f->ino){ f->ino->mtime=w; fs_touch(f->ino); } return 0; } return with(fd,up,2,w,fl&0x100);
 }
 static i64 dupfd(struct file*f,u64 min,int ce){ for(u64 i=min;i<NFD;i++) if(!current->files->fd[i]){ current->files->fd[i]=f; current->files->cloexec[i]=ce; f->refs++; return i; } return min>=NFD?-EINVAL:-EMFILE; }
 static i64 dup3(u64 a,u64 b,int fl){ FD(a); if(b>=NFD) return -EBADF; if(a==b) return -EINVAL; struct file*o=current->files->fd[b]; f->refs++; current->files->fd[b]=f; current->files->cloexec[b]=!!(fl&02000000); if(o) file_put(o); return b; }
@@ -154,7 +155,7 @@ i64 syscall(struct regs*r){
   case 22: return sys_pipe(A0,0); case 293: return sys_pipe(A0,A1);
   case 23: return select_(A0,A1,A2,A3,tsns(A4,1000)); case 270: { u64 m; if(A5&&!copy_from_user(&m,A5,8)) tmpmask(m); return select_(A0,A1,A2,A3,tsns(A4,1)); }
   case 271: tmpmask(A3); return poll_(A0,A1,tsns(A2,1));
-  case 24: schedule(); return 0; case 25: return mremap_(A0,A1,A2,A3,A4); case 26: return 0;
+  case 24: schedule(); return 0; case 25: return mremap_(A0,A1,A2,A3,A4); case 26: return fs_sync();
   case 28: if((A2==4)&&!(A0&4095)){ for(u64 a=A0;a<A0+PGUP(A1);){ struct vma*v=mm_find(current->mm,a); if(!v) return -ENOMEM; u64 e=MIN(v->end,A0+PGUP(A1)); if(!v->ino){ int p=v->prot,fl=v->flags; mm_unmap(current->mm,a,e); mm_map(current->mm,a,e-a,p,fl|MAP_FIXED,NULL,0,0); } a=e; } } return 0;
   case 32: { FD(A0); return dupfd(f,0,0); } case 33: { FD(A0); return A0==A1?(i64)A1:dup3(A0,A1,0); } case 292: return dup3(A0,A1,A2);
   case 34: for(;;) if(sleep_on(&A0,0)==-EINTR) return -EINTR;
@@ -169,9 +170,9 @@ i64 syscall(struct regs*r){
   case 60: do_exit((A0&255)<<8); case 231: do_exit_group((A0&255)<<8); case 61: return do_wait(A0,A1,A2,A3);
   case 62: return do_kill(A0,A1); case 200: { struct task*t=find_task(A0); if(!t) return -ESRCH; if(A1) send_sig(t,A1); return 0; } case 234: { struct task*t=find_task(A1); if(!t||t->tgid!=(int)A0||A2>64) return -ESRCH; if(A2) send_sig(t,A2); return 0; }
   case 63: { char u[6][65]; memset(u,0,sizeof u); strcpy(u[0],"Linux"); strcpy(u[1],"lamella"); strcpy(u[2],"6.1.0-lamella"); strcpy(u[3],"Lamella " VERSION); strcpy(u[4],"x86_64"); strcpy(u[5],"(none)"); return copy_to_user(A0,u,sizeof u); }
-  case 72: return fcntl_(A0,A1,A2); case 73: case 74: case 75: case 187: case 203: case 221: { return 0; }
-  case 76: return with(AT,A0,3,A1,0); case 77: { FD(A0); if(!f->ino||f->ino->type!=T_REG||!(f->flags&3)) return -EINVAL; inode_trunc(f->ino,A1); return 0; }
-  case 285: { FD(A0); if(!f->ino||f->ino->type!=T_REG) return -ENODEV; if(!(A1&1)&&A2+A3>f->ino->size) inode_trunc(f->ino,A2+A3); return 0; }
+  case 72: return fcntl_(A0,A1,A2); case 74: case 75: { FD(A0); return f->ino&&f->ino->type==T_REG&&!f->ino->vol?fs_sync():0; } case 73: case 187: case 203: case 221: { return 0; }
+  case 76: return with(AT,A0,3,A1,0); case 77: { FD(A0); if(!f->ino||f->ino->type!=T_REG||!(f->flags&3)) return -EINVAL; return inode_trunc(f->ino,A1); }
+  case 285: { FD(A0); if(!f->ino||f->ino->type!=T_REG) return -ENODEV; return !(A1&1)&&A2+A3>f->ino->size?inode_trunc(f->ino,A2+A3):0; }
   case 217: { FD(A0); return sys_getdents(f,A1,A2); }
   case 79: { char*b=pathbuf(); int n=inode_path(CWD,b,MIN(A1,4096)); if(n>0&&copy_to_user(A0,b,n)) n=-EFAULT; kfree(b); return n; }
   case 80: return with(AT,A0,4,0,0); case 81: { FD(A0); if(!f->ino||f->ino->type!=T_DIR) return -ENOTDIR; iget(f->ino); iput(CWD); CWD=f->ino; return 0; }
@@ -180,7 +181,7 @@ i64 syscall(struct regs*r){
   case 86: return linkat(AT,A0,AT,A1); case 265: return linkat(A0,A1,A2,A3); case 87: return unlinkat(AT,A0,0); case 263: return unlinkat(A0,A1,A2);
   case 88: { PATH(p,A0); i64 e=mk(AT,A1,T_LNK,0,p); kfree(p); return e; } case 266: { PATH(p,A0); i64 e=mk(A1,A2,T_LNK,0,p); kfree(p); return e; }
   case 89: return readlinkat(AT,A0,A1,A2); case 267: return readlinkat(A0,A1,A2,A3);
-  case 90: return with(AT,A0,1,A1,0); case 268: case 452: return with(A0,A1,1,A2,0); case 91: { FD(A0); if(f->ino) f->ino->mode=(f->ino->mode&~07777)|(A1&07777); return 0; }
+  case 90: return with(AT,A0,1,A1,0); case 268: case 452: return with(A0,A1,1,A2,0); case 91: { FD(A0); if(f->ino) { f->ino->mode=(f->ino->mode&~07777)|(A1&07777); f->ino->attr=1; fs_touch(f->ino); } return 0; }
   case 92: case 94: return with(AT,A0,5,0,1); case 260: return with(A0,A1,5,0,1); case 93: { FD(A0); return 0; }
   case 95: { u32 o=current->files->umask; current->files->umask=A0&0777; return o; }
   case 96: { u64 w=wall_ns(),t[2]={w/1000000000,w%1000000000/1000}; return A0?copy_to_user(A0,t,16):0; }
@@ -196,11 +197,11 @@ i64 syscall(struct regs*r){
   case 127: { u64 p=current->pending&current->blocked; return copy_to_user(A0,&p,8); } case 128: return sigwait_(A0,A1,A2);
   case 130: { u64 v; if(copy_from_user(&v,A0,8)) return -EFAULT; tmpmask(A0); for(;;) if(sleep_on(&v,0)==-EINTR) return -EINTR; }
   case 131: { if(A1){ u64 v[3]={current->alt_sp,current->alt_size?0:2,current->alt_size}; if(copy_to_user(A1,v,24)) return -EFAULT; } if(A0){ u64 v[3]; if(copy_from_user(v,A0,24)) return -EFAULT; if((int)v[1]&2) current->alt_size=0; else current->alt_sp=v[0],current->alt_size=v[2]; } return 0; }
-  case 137: case 138: { u64 s[15]={0x858458f6,4096,total_pages_count,free_pages_count,free_pages_count,1000000,1000000,0,255,4096}; return copy_to_user(A1,s,120); }
+  case 137: case 138: { u64 tot=total_pages_count,fr=fs_free(&tot); if(tot==total_pages_count) fr=free_pages_count; u64 s[15]={0x4c414d46,4096,tot,fr,fr,1000000,1000000,0,255,4096}; return copy_to_user(A1,s,120); }
   case 157: if(A0==15){ char n[16]; if(str_from_user(n,A1,16)<0) n[15]=0; memcpy(current->name,n,16); return 0; } if(A0==16) return copy_to_user(A1,current->name,16); return A0==38||A0==4||A0==1?0:-EINVAL;
   case 158: switch(A0){ case 0x1001: if(A1>=UTOP) return -EPERM; current->gs=A1; wrmsr(MSR_GS,A1); return 0; case 0x1002: if(A1>=UTOP) return -EPERM; current->fs=A1; wrmsr(MSR_FS,A1); return 0; case 0x1003: return copy_to_user(A1,&current->fs,8); case 0x1004: return copy_to_user(A1,&current->gs,8); } return -EINVAL;
-  case 162: home_save(); return 0; case 306: return home_save();
-  case 169: if(A2==0x4321fedc){ home_save(); poweroff(); } if(A2==0x1234567){ home_save(); reboot(); } if(A2==0xcdef0123){ home_save(); poweroff(); } return 0;
+  case 162: fs_sync(); return 0; case 306: return fs_sync();
+  case 169: if(A2==0x4321fedc){ fs_sync(); poweroff(); } if(A2==0x1234567){ fs_sync(); reboot(); } if(A2==0xcdef0123){ fs_sync(); poweroff(); } return 0;
   case 170: case 171: case 165: case 166: case 161: return -EPERM;
   case 201: { u64 t=wall_ns()/1000000000; if(A0) copy_to_user(A0,&t,8); return t; }
   case 202: return do_futex(A0,A1,A2,A3,A5); case 204: { u64 m=1; return A1<8?-EINVAL:copy_to_user(A2,&m,8)?-EFAULT:8; }

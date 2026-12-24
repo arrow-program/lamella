@@ -1,16 +1,25 @@
-"""更新画面 (QEMU) と、VirtualBox での USB 更新・前の版のディスクからの移行。引数: gui / vbox / migrate"""
+"""更新画面 (QEMU) と、VirtualBox での USB 更新・前の版のディスクからの移行。引数: gui / setgui / vbox / migrate"""
 import pathlib, struct, sys, time, zipfile
 from vm import R
 from update import pack, usbimg, OLD
-from desktop import Desk, BIN
+from desktop import Desk, BIN, win
 def gui():
     f = R / "build/tmp-usb.img"; f.write_bytes(usbimg.make(pack("9.1", 100), kind="fat32")); d = Desk(extra=("-device", "qemu-xhci,id=x")); c, v = d.c, d.v
     try:
         d.start(); n = d.stat()[2]; v.mon(f"drive_add 0 if=none,id=d1,format=raw,file={str(f)}".replace("\\", "/")); v.mon("device_add usb-storage,bus=x.0,id=s1,drive=d1"); d.ok("USB を刺すと更新画面が出る", d.wait(lambda: d.stat()[2] == n + 1, 8)); time.sleep(.5); d.same("更新画面"); d.shot("up1")
-        x, y = 130 + 1, 46 + 32; c.click(x + 80, y + 220 - 46 + 15); time.sleep(.4); d.shot("up2"); d.ok("Install で入る", d.wait(lambda: "other" in (t := v.run("cat /dev/boot")) and "9.1" in t, 30)); time.sleep(1); d.shot("up3"); d.same("終わった画面"); d.ok("記録に誤りなし", v.run("cat /tmp/desk.log") == "")
+        x, y = 130 + 1, 46 + 32; c.click(x + 80, y + 218); time.sleep(.4); d.shot("up2"); d.ok("Install で入る", d.wait(lambda: "other" in (t := v.run("cat /dev/boot")) and "9.1" in t, 30)); time.sleep(1); d.shot("up3"); d.same("終わった画面"); d.ok("記録に誤りなし", v.run("cat /tmp/desk.log") == "")
     except Exception as e: d.o.append(d.why(e))
     finally: v.close(); f.unlink()
     return "== 更新画面\n   " + "\n   ".join(d.o)
+def setgui():
+    """設定画面から更新を入れて、起動し直すと新しい版になるか"""
+    f = R / "build/tmp-usb2.img"; f.write_bytes(usbimg.make(pack("9.2", 100), kind="fat32")); d = Desk(extra=("-device", "qemu-xhci,id=x", "-drive", f"if=none,id=d1,format=raw,file={f}", "-device", "usb-storage,bus=x.0,drive=d1")); c, v = d.c, d.v
+    try:
+        d.start(); time.sleep(1.5); n = d.stat()[2]; d.ok("更新ウィンドウは 1 枚だけ", n == 2, n); v.run("settings update > /dev/null 2>&1 &"); d.wait(lambda: d.stat()[2] == n + 1, 8); time.sleep(1.5); X, Y = win(d.shot("set-new")); d.same("見つけた画面")
+        c.click(X + 276, Y + 204); time.sleep(.25); d.shot("set-prog"); d.ok("設定画面の Install で入る", d.wait(lambda: "other" in (t := v.run("cat /dev/boot")) and "9.2" in t, 30)); time.sleep(1); d.shot("set-done"); d.same("終わった画面"); d.ok("記録に誤りなし", v.run("cat /tmp/desk.log") == "")
+    except Exception as e: d.o.append(d.why(e))
+    finally: v.close(); f.unlink()
+    return "== 設定画面からの更新\n   " + "\n   ".join(d.o)
 def vbox():
     from vbox import Box, vb; o = []; v = None; ok = lambda n, g, i="": o.append(("ok   " if g else "NG   ") + n + f"  {i}"); f = R / "build/tmp-usbv.img"; f.write_bytes(usbimg.make(pack("9.1", 100)))
     try:
@@ -44,4 +53,4 @@ def migrate():
         old.unlink(missing_ok=True)
     return "== 前の版からの移行\n   " + "\n   ".join(o)
 if __name__ == "__main__":
-    for k in sys.argv[1:] or ("gui", "vbox"): print(globals()[k](), flush=True)
+    for k in sys.argv[1:] or ("gui", "setgui", "vbox"): print(globals()[k](), flush=True)

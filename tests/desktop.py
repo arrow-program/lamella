@@ -99,23 +99,46 @@ def fuzz(seed, n):
     except Exception as e: d.o.append(d.why(e))
     finally: d.v.close()
     ng = [x for x in d.o if x.startswith("NG")]; return f"== でたらめな操作 seed={seed}: {len(d.o)} 回比べて不一致 {len(ng)}" + "".join("\n   " + x for x in ng)
+def win(im):
+    """手前の窓の中身の左上 (題名の帯の色で探す)"""
+    p = im.load(); T = {(0x5a, 0xa9, 0xe6), (0x20, 0xa0, 0x96)}
+    for y in range(12, 540):
+        r = [x for x in range(im.width) if p[x, y] in T]
+        if len(r) > 250: return next(x for x in range(im.width) if p[x, y + 12] in T) + 1, y + 32
+    raise RuntimeError("窓が見つからない")
 def text():
     """文字の描き方 3 種類と日本語。色の付いた画素の割合で、どの方式で描いたかを見分ける"""
     d = Desk(); c = d.c; v = d.v
-    def look(name):   # 設定画面の System の文字だけを切り出し、使われた色の数を返す
-        time.sleep(.4); return len(d.shot(name).crop((150, 488, 520, 530)).getcolors(1 << 20))
+    def look(name):   # About のページの値だけを切り出し、使われた色の数を返す
+        at(60, 310); im = d.shot(name); at(60, 70); return len(im.crop((X + 348, Y + 168, X + 640, Y + 214)).getcolors(1 << 20))
     try:
         v.run("mkdir /tmp/j; echo x > '/tmp/j/日本語のメモ.txt'; echo x > '/tmp/j/カタカナ ABC.txt'; echo x > /tmp/j/bad$(busybox printf '\\377\\376').txt; desktop >/tmp/desk.log 2>&1 &"); d.wait(lambda: d.stat()[2] == 0, 8)
-        v.run("files /tmp/j & sleep 1; settings &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.5); X, Y = 130 + 1 + 26, 46 + 32 + 186 + 15
-        sm = look("t-smooth"); a = d.stat(); c.click(X + 260 + 60, Y); ct = look("t-clear"); b = d.stat(); d.same("ClearType"); c.click(X + 60, Y); dt = look("t-dots"); d.same("ドット文字")
+        v.run("files /tmp/j & sleep 1; settings &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.8); X, Y = win(d.shot("w")); at = lambda x, y: (c.click(X + x, Y + y), time.sleep(.3)); px = lambda im, x, y: im.getpixel((X + x, Y + y)); conf = lambda: v.run("cat /home/.desktop"); show = lambda: v.run("grep -c . /home/.desktop")
+        for i, n in enumerate("Display Appearance Accessibility Keyboard Network Storage Update About".split()): at(60, 30 + i * 40); d.same(n)
+        at(140, 435); d.same("Advanced"); at(60, 70); sm = look("t-smooth"); at(492, 192); d.same("ClearType"); ct = look("t-clear"); at(268, 192); d.same("ドット文字"); dt = look("t-dots")
         d.ok("ドット文字: 2 色だけ", dt == 2, dt); d.ok("なめらか: 1 本の濃淡", 20 < sm <= 256, sm); d.ok("ClearType: 色ごとの濃さ", ct > sm * 2, ct)
-        c.click(X + 260 + 60, Y); d.ok("設定が残る", v.run("cat /home/.desktop") == "text 2\ncolor 0")
-        im = d.shot("blue"); c.click(X + 130 + 60, Y + 38); d.same("青緑に切り替え"); jm = d.shot("teal"); d.ok("帯と題名の色が変わる", im.getpixel((300, 60)) == (0x5a, 0xa9, 0xe6) and jm.getpixel((300, 60)) == (0x20, 0xa0, 0x96), (im.getpixel((300, 60)), jm.getpixel((300, 60)))); d.ok("設定が残る (色)", v.run("cat /home/.desktop") == "text 2\ncolor 1")
-        c.click(X + 130 + 60, Y + 134); d.ok("配列を US に", v.run("cat /dev/keymap") == "us"); d.keys("alt-f4"); time.sleep(.4); v.run("keymap us; settings & sleep 1"); k = d.shot("k"); q = (k.getpixel((195, 414)), k.getpixel((325, 414))); d.ok("開き直しても US が選択中", q == ((0x3a, 0x44, 0x59), (0x6e, 0xdc, 0xcd)), q); v.run("keymap jp"); c.click(161 + 26 + 60, 79 + 224 + 15); d.same("青に戻す")
+        at(492, 192); d.ok("設定が残る", conf() == "text 2\ncolor 0\nsettings advanced"); at(140, 435)
+        im = d.shot("blue"); at(576, 83); d.same("青緑に切り替え"); jm = d.shot("teal"); d.ok("帯と題名の色が変わる", im.getpixel((X + 200, Y - 18)) == (0x5a, 0xa9, 0xe6) and jm.getpixel((X + 200, Y - 18)) == (0x20, 0xa0, 0x96)); d.ok("設定が残る (色)", conf() == "text 2\ncolor 1\nwas 1")
         d.keys("alt-f4"); time.sleep(.5); d.shot("t-jp"); d.same("日本語のファイル名"); d.ok("サーバーは動いている", d.stat()[2] == 1)
     except Exception as e: d.o.append(d.why(e))
     finally: v.close()
     return "== 文字\n   " + "\n   ".join(d.o)
+def settings():
+    """設定画面: 高コントラスト、大きいポインター、キーボードだけの操作、確かめてから行う操作"""
+    d = Desk(); c = d.c; v = d.v
+    try:
+        d.start(); v.run("printf 'text 2\\ncolor 1\\nwas 1\\n' > /home/.desktop; settings &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.8); X, Y = win(d.shot("w")); at = lambda x, y: (c.click(X + x, Y + y), time.sleep(.3)); px = lambda im, x, y: im.getpixel((X + x, Y + y)); conf = lambda: v.run("cat /home/.desktop")
+        at(60, 110); at(590, 83); d.same("高コントラスト"); d.shot("hc"); d.ok("   残る", conf() == "text 2\ncolor 2\nwas 1"); at(590, 149); d.same("大きいポインター"); d.shot("hc-big"); d.ok("   残る", "pointer 1" in conf()); c.ptr(X + 300, Y + 380); d.same("   動かした跡"); at(590, 149); at(590, 83); d.ok("   切ると前の色に戻る", conf() == "text 2\ncolor 1\nwas 1")
+        at(60, 150); at(578, 83); d.ok("配列を US に", v.run("cat /dev/keymap") == "us"); d.keys("alt-f4"); time.sleep(.4); v.run("keymap us; settings keyboard & sleep 1"); k = d.shot("k"); X, Y = win(k); q = (px(k, 420, 83), px(k, 534, 83)); d.ok("開き直しても US が選択中", q == ((0x3a, 0x44, 0x59), (0x6e, 0xdc, 0xcd)), q); v.run("keymap jp"); at(60, 70); at(472, 83); d.same("青に戻す"); d.ok("   残る", conf() == "text 2\ncolor 0")
+        # マウスを使わずに: Tab で Accessibility まで進んで開き、High contrast を入れて、切る
+        at(60, 70); d.keys("tab"); d.keys("shift-tab"); d.keys("down"); d.keys("up"); d.keys("down"); time.sleep(.2); d.shot("kb"); d.same("キーで移る枠"); d.keys("ret"); time.sleep(.3); d.keys("right"); time.sleep(.2); d.shot("kb2"); d.same("   ページの中へ"); d.keys("spc"); time.sleep(.4); d.ok("キーだけで高コントラスト", "color 2" in conf(), conf()); d.keys("spc"); time.sleep(.3); d.ok("   もう一度で戻る", "color 0" in conf(), conf()); d.keys("left"); d.keys("up"); d.keys("ret"); time.sleep(.3); d.same("   左矢印でジャンルへ戻る"); d.keys("shift-tab"); d.same("   Shift+Tab")
+        at(60, 270); at(276, 130); d.wait(lambda: 0, 2); d.shot("set-online"); d.same("Check online (回線なし)")
+        at(140, 435); v.run("echo x > /etc/zz"); at(60, 230); at(304, 232); d.shot("set-sure"); d.ok("元に戻す前に聞く", "zz" in v.run("cat /dev/changes") and d.stat()[2] == 2); d.same("確かめの表示"); at(460, 232); d.same("やめる")
+        d.ok("記録に誤りなし", v.run("cat /tmp/desk.log") == "")
+    except Exception as e: d.o.append(d.why(e))
+    finally: d.v.close()
+    return "== 設定画面\n   " + "\n   ".join(d.o)
+
 def card(dev, extra, name):
     """画面カードとマウスの種類を変えて、起動・移動・終了だけ確かめる"""
     d = Desk(dev, extra=extra); c = d.c
@@ -126,6 +149,6 @@ def card(dev, extra, name):
     return f"== {name}\n   " + "\n   ".join(d.o)
 if __name__ == "__main__":
     n = next((int(a[7:]) for a in sys.argv if a.startswith("--fuzz=")), 15); pick = [a for a in sys.argv[1:] if a[0] != "-"]
-    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
+    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
     with cf.ThreadPoolExecutor(2) as ex:
         for f in [ex.submit(*T[k]) for k in (pick or T)]: print(f.result(), flush=True)

@@ -1,2 +1,2 @@
   Runs Linux programs (/linux) and Windows programs (/windows) on one small kernel.
-  Type 'help' for commands. Files in /home are kept after 'poweroff' or 'sync'.
+  Type 'help' for commands. Your files are kept on the disk by themselves.

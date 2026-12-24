@@ -20,7 +20,7 @@ G = {
 "linux": [
  (f"{B} echo hi", "hi"), (f"{B} uname -a", re.compile("Linux lamella")), (f"{B} sh -c 'for i in 1 2 3; do echo $i; done | wc -l'", "3"), (f"seq 1 5 | {B} awk '{{s+=$1}} END {{print s*1.5}}'", "22.5"),
  (f"echo hello | {B} sed -E 's/(l+)/<\\1>/'", "he<ll>o"), (f"{B} seq 1 2000 | {B} gzip | {B} gunzip | {B} md5sum", re.compile("[0-9a-f]{32}")), (f"cd /tmp; mkdir t; echo z > t/z; {B} tar cf t.tar t; rm -r t; {B} tar xf t.tar; cat t/z; cd", "z"),
- (f"{B} find /etc -name 'pass*'", "/etc/passwd"), (f"{B} ps", re.compile("init")), (f"{B} free", re.compile("Mem:")), (f"{B} df /", re.compile("ramfs")), (f"{B} ls -la /", re.compile("linux")), (f"echo '2^64' | {B} bc", "18446744073709551616"),
+ (f"{B} find /etc -name 'pass*'", "/etc/passwd"), (f"{B} ps", re.compile("init")), (f"{B} free", re.compile("Mem:")), (f"{B} df /", re.compile("lamfs")), (f"{B} ls -la /", re.compile("linux")), (f"echo '2^64' | {B} bc", "18446744073709551616"),
  (f"{B} dd if=/dev/zero of=/tmp/z bs=1M count=8 2>/dev/null; {B} stat -c %s /tmp/z; rm /tmp/z", "8388608"), (f"{B} sh -c 'trap \"echo got\" USR1; kill -USR1 $$; echo end'", "got\nend"), (f"{B} timeout 1 sleep 9; echo $?", "143"),
  (f"{B} mkfifo /tmp/ff; echo $?", None), (f"{B} date -u +%Y", re.compile("20[2-9][0-9]")), (f"{B} vi --help 2>&1 | head -n 1", re.compile("BusyBox"))],
 "stress": [

@@ -1,5 +1,5 @@
 """Lamella のビルド。必要なもの: Python 3 と MinGW-w64 gcc (C:/msys64/mingw64)。
-  python build.py          -> build/lamella.img   (/home の中身は引き継ぐ。--clean で初期化)
+  python build.py          -> build/lamella.img   (保存したファイルは引き継ぐ。--clean で初期化)
   python build.py --iso    -> build/lamella-<版>.iso も作る (CD / USB メモリから起動してインストールする)
   python build.py --test   -> build/test.img     (extra/ の試験用アプリも入れる)
 """
@@ -16,6 +16,7 @@ def package(kernel, initrd, note=""):
     """更新ファイル兼スロットの中身: 512 バイトの説明 + カーネル + ファイル一式 (kernel/update.c の struct uhdr と同じ並び)"""
     pad = lambda b: b + b"\0" * (-len(b) % 512); k, i = pad(kernel), pad(initrd); body = k + i; total = sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff
     h = bytearray(struct.pack("<8s6I32x16s256s", b"LAMUPD1", NUM, 1, len(k) // 512, len(i) // 512, len(initrd), total, VERSION.encode(), note.encode()[:255]).ljust(512, b"\0"))
+    struct.pack_into("<I", h, 404, 1)   # 読める保存の形 (kernel/disk.c)
     h[32:64] = hashlib.sha256(h + body).digest(); d = bytes(h) + body
     if k := os.environ.get("LAMELLA_KEY"): sys.path.insert(0, str(R / "tools")); import sign; h[336:400] = sign.sign(bytes.fromhex(pathlib.Path(k).read_text().strip()), sign.digest(d)); d = bytes(h) + body   # 配布用: 鍵ファイルで署名する
     return d
@@ -57,7 +58,7 @@ def user(name, srcs, base=0x400000):
 
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
         o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
     kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart")
     files = {}   # initrd の中身: パス -> (モード, バイト列) / リンク先文字列
@@ -70,7 +71,7 @@ def main():
     files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/init.c"]).read_bytes())
     if "--no-desktop" not in sys.argv:   # 選べる部品: デスクトップ一式
         files["bin/desktop"] = (0o755, user("desktop", ["user/ulib.c", "user/gui.c", "user/font.c", "user/desktop.c"]).read_bytes())
-        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/apps.c"]).read_bytes())
+        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/settings.c", "user/apps.c"]).read_bytes())
         for f in sorted((R / "assets/fonts").glob("*")) if "--no-fonts" not in sys.argv else []: files["lamella/fonts/" + f.name] = (0o644, f.read_bytes())
         pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo", "network"]   # 並びは gui.h の I_* と同じ
         for x in sorted(set(pics) - set(names)): print(f"注意: assets/icons/{x}.png は使われません (使える名前: {', '.join(names)})")
@@ -120,12 +121,14 @@ def main():
         head = bytes(m) + bytes(s2).ljust(55 * 512, b"\0") + c.ljust(1024, b"\0")   # インストーラーがディスクの先頭に書く 57 セクタ
         live = package(kernel, tarball({**files, "lamella/boot.bin": (0o644, head)}), (R / "NEWS").read_text(encoding="utf8").strip()); o = B / f"lamella-{VERSION}.iso"
         o.write_bytes(mkiso.make(s1, s2, cd, live, (R / "tools/iso-readme.txt").read_bytes(), DATA_SECS)); print(f"OK {o}  {o.stat().st_size // 1024}KB")
-    img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); old = None
-    if img.exists() and "--clean" not in sys.argv:      # 作り直しても /home は引き継ぐ
+    img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); old = None; sup = b""
+    if img.exists() and "--clean" not in sys.argv:      # 作り直しても、保存したファイルは引き継ぐ
         with open(img, "rb") as f:
-            f.seek(512 + 4 + 20); o = struct.unpack("<II", f.read(8)); f.seek(o[0] * 512); old = f.read(o[1] * 512) if o[1] == DATA_SECS else None
+            f.seek(64 * 512); sup = f.read(17 * 512); f.seek(512 + 4 + 20); o = struct.unpack("<II", f.read(8))
+            if b"LAMFS1" in (sup[:6], sup[4096:4102]): f.seek(dl * 512); old = f.read()
+            elif o == (dl, DATA_SECS): f.seek(dl * 512); old = f.read(DATA_SECS * 512); sup = b""
     with open(img, "wb") as f:
-        f.write(s1); f.write(s2); f.seek(56 * 512); f.write(c); f.seek(a * 512); f.write(pkg); f.seek(dl * 512); f.write(old or b"\0" * (DATA_SECS * 512))
+        f.write(s1); f.write(s2); f.seek(56 * 512); f.write(c); f.seek(64 * 512); f.write(sup); f.seek(a * 512); f.write(pkg); f.seek(dl * 512); f.write(old or b"\0" * (DATA_SECS * 512))
     img.with_suffix(".upd").write_bytes(pkg)   # USB メモリに入れる更新ファイル
     print(f"OK {img}  版 {VERSION} ({NUM})  kernel {len(kernel)//1024}KB  initrd {len(initrd)//1024}KB")
 main()

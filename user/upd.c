@@ -39,7 +39,7 @@ int upd_find(struct upd*u,const char*path){
 void upd_close(struct upd*u){ if(u->fd>=0) close(u->fd); free(u->x); u->x=NULL; u->fd=-1; }
 int upd_cur(struct cur*c){ memset(c,0,sizeof*c); i64 f=open("/dev/boot",0,0); if(f<0) return -1; char b[200]={0}; read(f,b,199); close(f); char*p;
 #define WORD(d) ({ int i=0; while(*p&&*p!='\n'&&*p!=' '&&i<15) d[i++]=*p++; d[i]=0; if(*p) p++; })
-  char n[16]; if((p=strstr(b,"skip "))) c->skip=atoi(p+5); if((p=strstr(b,"state "))){ p+=6; WORD(c->state); } if((p=strstr(b,"this "))){ p+=5; WORD(n); c->build=atoi(n); WORD(c->ver); } if((p=strstr(b,"other "))){ p+=6; WORD(n); c->obuild=atoi(n); WORD(c->over); } return 0; }
+  char n[16]; if((p=strstr(b,"skip "))) c->skip=atoi(p+5); if((p=strstr(b,"state "))){ p+=6; WORD(c->state); } if((p=strstr(b,"this "))){ p+=5; WORD(n); c->build=atoi(n); WORD(c->ver); } if((p=strstr(b,"other "))){ p+=6; WORD(n); c->obuild=atoi(n); WORD(c->over); } c->oldfs=!!strstr(b,"oldfs"); return 0; }
 static int boot_write(const char*s){ i64 f=open("/dev/boot",O_WR,0); if(f<0) return f; i64 r=write(f,s,strlen(s)); close(f); return r<0?r:0; }
 const char*upd_switch(void){ return boot_write("try")?"cannot write the boot record":NULL; }
 static u8 buf[65536];
@@ -59,7 +59,7 @@ const char*upd_put(struct upd*u,int fd,u64 base,u32 skip,void(*cb)(int,const cha
   sha_end(&s,h.sha); if(w!=out||sum!=sum2) return "the update file changed while reading"; hsum(&s,h);
   for(u64 o=512;o<out;){ u64 m=MIN(65536,out-o); if(rdall(fd,buf,m,base+o)) return "cannot read back the system disk"; sha_add(&s,buf,m); o+=m; cb(75+o*24/out,"Verifying"); }   // 3: 読み直して確かめる
   sha_end(&s,d); if(memcmp(d,h.sha,32)) return "the system disk did not keep the data"; return pwrite(fd,&h,512,base)==512?NULL:"cannot write to the system disk"; }
-const char*upd_install(struct upd*u,void(*cb)(int,const char*)){ struct cur k; upd_cur(&k); i64 s=open("/dev/slot",O_RDWR|O_CLOEXEC,0); if(s<0) return "cannot open the system disk"; const char*e=upd_put(u,s,0,k.skip,cb); close(s); if(!e) e=upd_switch(); if(!e) cb(100,"Done"); return e; }
+const char*upd_install(struct upd*u,void(*cb)(int,const char*)){ struct cur k; upd_cur(&k); if(u->h.fs<1) return "that version is too old to read the files saved on this disk"; i64 s=open("/dev/slot",O_RDWR|O_CLOEXEC,0); if(s<0) return "cannot open the system disk"; const char*e=upd_put(u,s,0,k.skip,cb); close(s); if(!e) e=upd_switch(); if(!e) cb(100,"Done"); return e; }
 
 // ---- update コマンド ----
 void upd_bar(int p,const char*w){ static int last=-1; if(p==last) return; last=p; printf("\r%s %d%%  ",w,p); if(p==100) printf("\n"); flush(); }
@@ -73,7 +73,7 @@ int update_main(int c,char**v){
   if(!strcmp(k.state,"live")){ eprintf("update: this system runs from the CD. Type: install\n"); return 1; }
   if(!strcmp(op,"--notify")){ notify(0); return 0; }
   if(!strcmp(op,"--status")){ printf("this system  %s (build %u)\n",k.ver,k.build); if(k.obuild) printf("other copy   %s (build %u)\n",k.over,k.obuild); else printf("other copy   none\n"); printf("state        %s\n",k.state); return 0; }
-  if(!strcmp(op,"--rollback")){ if(!k.obuild){ eprintf("update: there is no other version on this disk\n"); return 1; } const char*e=upd_switch(); if(e){ eprintf("update: %s\n",e); return 1; } printf("Lamella %s starts next time. Type: reboot\n",k.over); return 0; }
+  if(!strcmp(op,"--rollback")){ if(!k.obuild){ eprintf("update: there is no other version on this disk\n"); return 1; } const char*e=upd_switch(); if(e){ eprintf("update: %s\n",e); return 1; } printf("Lamella %s starts next time. Type: reboot\n",k.over); if(k.oldfs) printf("Note: %s keeps its own copy of /home, as it was when you moved to %s.\nYour newer files stay safe and come back when you return to %s.\n",k.over,k.ver,k.ver); return 0; }
   if(op[0]){ eprintf("usage: update [-y] [-f] [FILE]    install a newer version (USB memory, then the internet)\n       update --net                look only on the internet\n       update --check              only look, do not install\n       update --status | --rollback\n"); return 1; }
   struct upd u,n; int have=netonly?0:!upd_find(&u,file); const char*ne=NULL;
   if(!file&&(!have||(u.h.build<=k.build&&!force))){ printf("Looking on the internet...\n"); flush(); ne=upd_net_find(&n); if(!ne&&(!have||n.h.build>u.h.build)){ if(have) upd_close(&u); u=n; have=1; } }

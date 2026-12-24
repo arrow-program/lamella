@@ -21,9 +21,9 @@ Linux の実行ファイルと、Windows のコンソールアプリ (.exe) を�
 |---|---|
 | 起動 | `start.bat` をダブルクリック |
 | 新しい版にする | `lamella.upd` を USB メモリに入れて刺す（下の「更新」） |
-| VirtualBox の VM を Windows 側から入れ替える | VM を `poweroff` してから `vbox-update.bat`（`/home` は残る） |
+| VirtualBox の VM を Windows 側から入れ替える | VM を `poweroff` してから `vbox-update.bat`（変えたファイルは残る） |
 | VirtualBox で起動 | `vbox.bat` をダブルクリック（初回は VM「Lamella」を作る） |
-| 終了 | OS の中で `poweroff`（`/home` がディスクに保存される） |
+| 終了 | OS の中で `poweroff`。変えたファイルは数秒で自動的にディスクに残るが、最後の数秒分も確実に残すにはこれを使う |
 | デスクトップを開く | `desktop`（大きさを決めるなら `desktop 1280x800`）。左下のロゴ → Back to console で文字画面に戻る |
 | コマンド一覧 | `help` |
 | Linux アプリを試す | `busybox vi memo.txt`（BusyBox を入れてビルドしたとき） |
@@ -31,11 +31,27 @@ Linux の実行ファイルと、Windows のコンソールアプリ (.exe) を�
 | 自分の .exe を入れる | `win/samples/` に C / C++ のソースを置いて `python build.py` |
 | 解像度を変える | VirtualBox と virtio-gpu ではウィンドウの大きさに自動で合う。手動なら `display 1024x768`（文字画面へは再起動で戻る） |
 | インストール用の ISO を作る | `python build.py --iso`（`build/lamella-<版>.iso`） |
-| 作り直す | `python build.py`（`/home` は引き継ぐ。`--clean` で初期化） |
+| 作り直す | `python build.py`（変えたファイルは引き継ぐ。`--clean` で初期化） |
 
 必要なもの: Windows、Python 3、MinGW-w64 gcc（MSYS2 の `C:/msys64/mingw64`。別の場所なら環境変数 `MINGW` に bin の場所を書く）。
 動かすには QEMU（ふつうにインストールするか `tools/qemu/` に置く）か VirtualBox。最初に `python build.py` を実行する。
-`/home` 以外はメモリ上にあり、再起動で元に戻ります。保存されるのは `poweroff` / `reboot` / `sync` のときだけです。
+
+## ファイルの保存
+
+どこに置いたファイルも、変えたら自動でディスクに残ります（手を止めて約 3 秒後、忙しくても約 10 秒ごと）。
+電源が突然切れても、最後に保存した時点の状態に戻ります。すぐ残したいときは `sync`。
+
+| 操作 | 方法 |
+|---|---|
+| 空きと保存のようす | `disk`、`df`、または Settings の Storage |
+| 自分が変えた OS のファイルを見る | `disk changes` |
+| OS のファイルだけ元に戻す（`/home` は残る） | `disk reset` |
+| 変えた内容を使わずに 1 回だけ起動する（安全な起動） | `disk safe`。起動に 2 回続けて失敗したときは自動でこうなる |
+
+- OS のファイルは読み取り専用の元のまま残し、変えた分だけを別の場所に重ねている。だから、いつでも元に戻せる。
+- ファイルは使う分だけディスクから読み、メモリが足りなくなれば返す。
+- 0.3 までの `/home` は、更新して最初の起動が終わったところで新しい形に移る。0.3 に戻しても、0.3 用の `/home` は別に残っている。
+- PC 側からは `python tools/lamfs.py` で、ディスクの検査とファイルの取り出しができる。
 
 ## デスクトップ
 
@@ -51,8 +67,13 @@ X11 も Wayland も使わず、画面サーバーからアプリまで自作で�
 | メニュー | 左下のロゴか Win キー。何もない所の右クリックでも出る |
 | すぐ開く | Win + E（Files）、Win + R（Terminal）、Win + I（Settings）、Win + D（全部隠す） |
 | 端末をさかのぼる | ホイールか Shift + PageUp |
-| 文字の見た目 | Settings の Appearance。Dots（一番軽い）/ Smooth（なめらか）/ ClearType（液晶の赤緑青を使う方式） |
+| 文字の見た目 | Settings の Appearance。Dots（一番軽い）/ Smooth（なめらか）/ ClearType（液晶の赤緑青を使う方式）。Advanced をオンにすると出る |
 | 色 | Settings の Appearance。Blue（最初はこれ）/ Teal |
+| 見やすくする | Settings の Accessibility。High contrast（黒地に明るい文字）、Large pointer（2 倍のポインター） |
+
+Settings は左の一覧でジャンルを選びます（Display、Appearance、Accessibility、Keyboard、Network、Storage、Update、About）。
+左下の Advanced をオンにすると、詳しい項目も出ます。`settings update` のように、ページを決めて開くこともできます。
+Settings の中はキーボードだけでも使えます。Tab と矢印で移り（→ でページの中へ、← で一覧へ）、Enter か Space で選びます。
 
 - アイコンは `assets/icons/` に PNG（背景が透明の正方形、64x64 以上）を置いて `python build.py` で差し替わる。
   名前は `files` `terminal` `settings` `document` `app` `console` `restart` `power` `logo`。無いものは自前の絵になる。
@@ -63,7 +84,7 @@ X11 も Wayland も使わず、画面サーバーからアプリまで自作で�
 
 ## 更新
 
-ネットワークにつながっていれば、`update` と打つか、Settings の Update... → Check online だけです。GitHub の Releases から直接受け取ります。
+ネットワークにつながっていれば、`update` と打つか、Settings の Update → Check online だけです。GitHub の Releases から直接受け取ります。
 USB メモリで入れるときは次のようにします。
 
 1. `lamella.upd`（Releases のもの、ISO の中の `LAMELLA.UPD`、または自分で作った `build/lamella.upd`）を USB メモリ（FAT32 か exFAT）のいちばん上のフォルダーに入れる。
@@ -120,7 +141,8 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 | `boot/` | BIOS 用ブートローダー（2 段）。2 つある OS 本体のどちらを使うかを決める |
 | `kernel/mm.c` | 物理メモリ、ページング、書き込み時コピー |
 | `kernel/proc.c` | スケジューラ、fork / exec / wait、シグナル、スレッド |
-| `kernel/fs.c` | メモリ上のファイルツリー、`/proc`、パイプ、`/home` の保存 |
+| `kernel/fs.c` | メモリ上のファイルツリー、`/proc`、パイプ |
+| `kernel/disk.c` | ディスクへの保存と、使う分だけの読み込み |
 | `kernel/gfx.c` | 画面カード（VGA 文字、bochs-display、virtio-gpu）と差分描画 |
 | `kernel/vt.c` | 文字画面の中身（デスクトップの端末も同じコードを使う） |
 | `kernel/input.c` | `/dev/input`（キーボードとマウス） |
@@ -134,7 +156,8 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 | `user/` | init、シェル `sh`、全コマンド入りの `kbox` |
 | `user/desktop.c` | 画面サーバーとウィンドウ管理 |
 | `user/gui.c` `user/font.c` | アプリとの通信、部品、TrueType の描画 |
-| `user/apps.c` | Terminal、Files、Settings |
+| `user/apps.c` | Terminal、Files |
+| `user/settings.c` | 設定と更新の画面 |
 | `user/upd.c` | 更新ファイルを FAT / exFAT から探して入れる |
 | `user/crypto.c` `user/tls.c` | 暗号の部品と TLS 1.3 |
 | `user/net.c` | 名前引き、HTTP、ネットからの更新、`net`、`ping` |
@@ -147,10 +170,11 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 ```
 python build.py --test && python tests/run.py     # 互換性・負荷
 python tests/persist.py                           # 保存・キーボード・エディタ
+python tests/disk.py                              # ディスク: 電源断、でたらめな操作、満杯、0.3 からの引っ越し
 python tests/utm.py                               # 画面カードごとの表示
 python tests/vbox.py                              # VirtualBox での起動・画面・保存
 python tests/resize.py                            # ウィンドウの大きさへの追従
-python tests/desktop.py                           # デスクトップの操作・文字・でたらめ操作
+python tests/desktop.py                           # デスクトップの操作・設定・文字・でたらめ操作
 python tests/update.py                            # 更新: 電源断、固まる版、壊れたファイル、USB メモリの形式
 python tests/updategui.py                         # 更新画面と VirtualBox の USB
 python tests/iso.py                               # インストール用 ISO（先に python build.py --iso）
@@ -169,7 +193,7 @@ python tests/vboxdesk.py                          # VirtualBox でのデスク�
 
 ## まだできないこと
 
-- SATA / NVMe などのディスク（起動はできるが `/home` を保存できない。IDE を使う）
+- SATA / NVMe などのディスク（起動はできるがファイルを保存できない。IDE を使う）
 - UEFI 起動
 - USB メモリ以外の USB 機器（USB キーボードなど）、USB ハブ、USB 2 だけの古い機械。UTM では USB サポートをオンにするとキーボードが USB になって使えなくなるので、更新は 2 台目の IDE ディスクで渡す
 - 外からの接続の受け付け（サーバー）、IPv6、無線 LAN、音、ウィンドウを出す Windows / Linux アプリ（コンソールアプリはデスクトップの端末で動く）

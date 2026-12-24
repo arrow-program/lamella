@@ -39,7 +39,7 @@ void trap(struct regs*r){
   int u=r->cs&3;
   if(r->vec>=32){
     int irq=r->vec-32; if(irq==0) timer(r); else if(irq==1||irq==12) rand_mix(irq),kbd_irq(); else if(irq==4) serial_irq(); if(irq>=8) outb(0xa0,0x20); outb(0x20,0x20);
-    if(!u) return; if(irq==0) schedule(); sig_deliver(r,0); return;
+    if(!u) return; if(irq==0){ fs_tick(0); schedule(); } sig_deliver(r,0); return;
   }
   u64 cr2; __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
   if(r->vec==14){
@@ -58,9 +58,9 @@ void syscall_trap(struct regs*r){ r->rax=syscall(r); sig_deliver(r,1); }
 void kmain(void){
   mm_init(); con_init(); sched_init(); trap_init(); time_init();
   kprintf("\x1b[1;36mLamella\x1b[0m %s (x86_64)  memory: %lu MB free\n",VERSION,free_pages_count/256);
-  fs_init(); fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size);
-  if(!(BOOT->flags&BF_LIVE)) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // 展開し終えた元データを返す
-  home_load(); rand_mix(wall_ns()); net_init();
+  int disk=fs_boot_disk(); fs_init(); fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0); fs_built();
+  if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // これからは必要な分だけディスクから読むので、起動用に読んだ分は返す
+  fs_mount(); rand_mix(wall_ns()); net_init();
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();
 }

@@ -125,10 +125,11 @@ static const char jp0[]="\0\0331234567890-^\177\tqwertyuiop@[\r\0asdfghjkl;:`\0]
 static const char jp1[]="\0\033!\"#$%&'()\0=~\177\tQWERTYUIOP`{\r\0ASDFGHJKL+*~\0}ZXCVBNM<>?\0*\0 ";
 static int keyc; static void keys(const char*s){ if(in_open) in_push(IE_KEY,0x100+keyc,0,0); else while(*s) tty_input(*s++); }
 static void kput(int c){ if(in_open) in_push(IE_KEY,c,0,0); else tty_input(c); }
-void kbd_irq(void){
+void kbd_irq(void){ int st; while((st=inb(0x64))&1&&st!=0xff){ u8 c=inb(0x60); if(st&0x20) mouse_byte(c); else kbd_scan(c); } }
+// One byte of scan code. USB keyboards are translated to these too (kernel/usb.c)
+void kbd_scan(u8 c){
   static int shift,ctrl,alt,win,caps,e0;
-  int st; while((st=inb(0x64))&1){
-    u8 c=inb(0x60); if(st&0x20){ mouse_byte(c); continue; } if(c==0xe0){ e0=1; continue; }
+  do { if(c==0xe0){ e0=1; continue; }
     int up=c&0x80,x=e0; c&=0x7f; e0=0; keyc=c;
     if(!x&&(c==0x2a||c==0x36)){ shift=!up; continue; } if(x&&c==0x2a) continue;
     if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up) continue; if(c==1&&splash_on){ splash_key(); continue; } if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,0,0); continue; }
@@ -145,10 +146,11 @@ void kbd_irq(void){
     if(caps&&((k>='a'&&k<='z')||(k>='A'&&k<='Z'))) k^=32;
     if(ctrl){ if(k==' ') k=0; else k&=0x1f; }
     if(in_open) in_push(IE_KEY,k&255,0,0); else { if(alt) tty_input(27); tty_input(k); }
-  }
+  } while(0);
 }
 
-// ---- ATA PIO (LBA28). unit: 0 = primary master (boot disk), 1-3 = the rest ----
+// ---- ATA PIO (LBA28). unit: 0 = primary master, 1 = primary slave, 2 and 3 = secondary ----
+static int sel[2]={-1,-1};   // The unit each cable talks to now
 static int ata_wait(u16 p,int drq){ for(int i=0;i<10000000;i++){ u8 s=inb(p+7); if(s==0xff) return -EIO; if(s&0x80) continue; if(s&0x21) return -EIO; if(!drq||(s&8)) return 0; } return -EIO; }
 // DMA: the IDE controller copies to and from memory by itself. Faster than PIO, which moves one word at a time, above all where every instruction is imitated. Falls back to PIO
 static int dma=-1; static u16 bm; static u32*prd;
@@ -160,13 +162,16 @@ static int ata_dma(int unit,u32 lba,void*buf,u32 n,int wr){   // n up to 128. 0=
   outb(q,0); outb(q+2,inb(q+2)|6); u32 t=V2P(prd); __asm__ volatile("outl %0,%1"::"a"(t),"Nd"((u16)(q+4))); outb(q,wr?0:8);
   outb(p+2,n); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0xca:0xc8); for(int i=0;i<4;i++) inb(ct); outb(q,(wr?0:8)|1);
   for(u64 e=now_ns()+5000000000ULL;;){ u8 b=inb(q+2),s=inb(ct); if(b&2) break; if(!(s&0x80)&&(s&0x21)) break; if(!(b&1)&&!(s&0x88)){ outb(q,0); inb(p+7); return 0; } if(now_ns()>e) break; }
-  outb(q,0); outb(q+2,6); inb(p+7); dma=0; kprintf("disk: DMA does not work here, using PIO\n"); outb(ct,6); for(int i=0;i<100;i++) inb(ct); outb(ct,2); ata_wait(p,0); return 1; }
+  outb(q,0); outb(q+2,6); inb(p+7); dma=0; kprintf("disk: DMA does not work here, using PIO\n"); outb(ct,6); for(int i=0;i<100;i++) inb(ct); outb(ct,2); sel[unit>>1]=-1; ata_wait(p,0); return 1; }   // The reset goes back to the master
+// Talk to this unit from now on. The state of the other one on the cable does not matter: a CD drive that was asked if it is a disk keeps its error mark
+static int ata_pick(int unit,u32 lba){
+  u16 p=unit&2?0x170:0x1f0; int ch=unit>>1,same=sel[ch]==unit; if(same){ if(ata_wait(p,0)) return -EIO; } else for(int i=0;i<10000000&&(inb(p+7)&0x80);i++);
+  outb(p+0x206,2); outb(p+6,0xe0|(unit&1)<<4|((lba>>24)&15)); if(same) return 0; for(int i=0;i<4;i++) inb(p+0x206); sel[ch]=unit; return ata_wait(p,0); }
 static int ata_rw(int unit,u32 lba,void*buf,u32 n,int wr){
   u16*b=buf; u16 p=unit&2?0x170:0x1f0,ct=p+0x206;
   while(n){
-    u32 k=MIN(n,128); if(ata_wait(p,0)) return -EIO;
-    outb(ct,2); outb(p+6,0xe0|(unit&1)<<4|((lba>>24)&15)); if(unit){ for(int i=0;i<4;i++) inb(ct); if(ata_wait(p,0)) return -EIO; }
-    if(!ata_dma(unit,lba,b,k,wr)){ b+=k*256; goto done; } outb(p+2,k); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0x30:0x20);
+    u32 k=MIN(n,128); if(ata_pick(unit,lba)) return -EIO;
+    if(!ata_dma(unit,lba,b,k,wr)){ b+=k*256; goto done; } if(sel[unit>>1]!=unit&&ata_pick(unit,lba)) return -EIO; outb(p+2,k); outb(p+3,lba); outb(p+4,lba>>8); outb(p+5,lba>>16); outb(p+7,wr?0x30:0x20);
     for(int i=0;i<4;i++) inb(ct);
     for(u32 s=0;s<k;s++,b+=256){ if(ata_wait(p,1)) return -EIO; u16*q=b; u64 c=256;
       if(wr) __asm__ volatile("rep outsw":"+S"(q),"+c"(c):"d"(p):"memory"); else __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); }
@@ -176,17 +181,20 @@ done:
   }
   return 0;
 }
-int disk_busy; int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=ata_rw(0,lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
-int disk_flush(void){ outb(0x1f6,0xe0); if(ata_wait(0x1f0,0)) return -EIO; outb(0x1f7,0xe7); for(int i=0;i<4;i++) inb(0x3f6); return ata_wait(0x1f0,0); }
+static int hda=-1; int disk_busy; int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=ata_rw(MAX(hda,0),lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
+int disk_flush(void){ int u=MAX(hda,0); u16 p=u&2?0x170:0x1f0; if(ata_pick(u,0)) return -EIO; outb(p+7,0xe7); for(int i=0;i<4;i++) inb(p+0x206); return ata_wait(p,0); }
 static u32 ata_id(int u){   // Size in sectors. 0 for no disk, CD drives and so on
-  u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
+  u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); sel[u>>1]=u; for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
   outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16;
-out: outb(0x1f6,0xe0); kfree(b); return n; }
-// Second and later IDE disks (read only). Looked for at every open
+out: kfree(b); return n; }
+// hda: the disk Lamella is on, or while trying from a CD, the first disk (CDs are skipped). hdb: the first one after that (read only), looked for at every open
 static int hdb; u32 hdb_secs,hda_secs;
-int hdb_find(void){ hdb_secs=0; for(int u=1;u<4&&!hdb_secs;u++) if((hdb_secs=ata_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
-int hda_find(void){ return (hda_secs=ata_id(0))?0:-ENXIO; } int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
-int hdb_read(u32 lba,void*b,u32 n){ int e=ata_rw(hdb,lba,b,n,0); outb(0x1f6,0xe0); for(int i=0;i<4;i++) inb(0x3f6); return e; }
+int hdb_find(void){ hdb_secs=0; for(int u=0;u<4&&!hdb_secs;u++) if(u!=hda&&(hdb_secs=ata_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
+int hda_find(void){ if(hda>=0&&(hda_secs=ata_id(hda))) return 0; for(int u=0;u<4;u++) if((hda_secs=ata_id(u))){ hda=u; return 0; } return -ENXIO; }
+// Find the disk that has this at the given place. That is the one we started from
+int hda_match(u32 lba,const void*want,void*b){ for(int u=0;u<4;u++) if((hda_secs=ata_id(u))>lba&&!ata_rw(u,lba,b,1,0)&&!memcmp(b,want,512)){ hda=u; return 0; } hda=-1; hda_secs=0; return -ENXIO; } int hda_unit(void){ return hda; }
+ int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
+int hdb_read(u32 lba,void*b,u32 n){ return ata_rw(hdb,lba,b,n,0); }
 void poweroff(void){ outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
 int disk_dma(void){ return dma; }
 void reboot(void){ wrmsr(0x10,0);   // Set the clock back to 0 so that the next start can measure the BIOS time

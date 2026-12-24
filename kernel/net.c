@@ -113,7 +113,8 @@ void net_init(void){ if(nic_init()) return; ipid=rnd32(); on=1; dhcp_go(1); }
 #define IPV(a) (int)((a)>>24),(int)((a)>>16&255),(int)((a)>>8&255),(int)((a)&255)
 int net_info(char*b,int n){ const char*st[]={"off","asking","asking","ready","ready"}; return ksnprintf(b,n,"card %s\nmac %02x:%02x:%02x:%02x:%02x:%02x\nlink %s\nstate %s\nip " IPF "\nmask " IPF "\ngateway " IPF "\ndns " IPF "\nreceived %u\nsent %u\ndropped %u\n",nic_name,nic_mac[0],nic_mac[1],nic_mac[2],nic_mac[3],nic_mac[4],nic_mac[5],nic_link()?"up":"down",on==2?"static":on?st[D.st]:"off",IPV(ip),IPV(mask),IPV(gw),IPV(dns),nic_rx,nic_tx,nic_drop); }
 int net_cons(char*b,int n){ const char*st[]={"new","opening","open","closed"}; int k=0; for(int i=0;i<16&&k<n-80;i++) if(names[i].ip) k+=ksnprintf(b+k,n-k,"name " IPF " %s\n",IPV(names[i].ip),names[i].host); for(struct sock*s=socks;s&&k<n-96;s=s->next) if(s->rport||s->proto==1) k+=ksnprintf(b+k,n-k,"%s " IPF " %d %d %s %s\n",s->proto==6?"tcp":s->proto==17?"udp":"icmp",IPV(s->rip),s->rport,s->lport,s->proto==6?s->closed?"closing":st[s->st]:"open",s->who); return k; }
-int net_resolv(char*b,int n){ return dns?ksnprintf(b,n,"nameserver " IPF "\n",IPV(dns)):0; }
+int net_resolv(char*b,int n){ static int z; for(u64 dl=ticks+3*HZ;on==1&&!ip&&nic_link()&&ticks<dl;) if(sleep_on(&z,ticks+5)==-EINTR) break;   // Right after the start, wait a little until there is an address
+   return dns?ksnprintf(b,n,"nameserver " IPF "\n",IPV(dns)):0; }
 static int ipnum(const char**p,u32*o){ u32 v=0; const char*s=*p; while(*s==' ') s++; for(int i=0;i<4;i++){ int k=0,d=0; while(*s>='0'&&*s<='9'&&d<3) k=k*10+*s++-'0',d++; if(!d||k>255||(i<3&&*s++!='.')) return -EINVAL; v=v<<8|k; } *p=s; *o=v; return 0; }
 int net_cmd(const char*s){   // off / dhcp / static ADDRESS MASK GATEWAY DNS
   if(!strncmp(s,"off",3)){ net_down(); return 0; } int e=nic_init(); if(e) return e; if(!strncmp(s,"dhcp",4)){ net_down(); on=1; dhcp_go(1); return 0; }

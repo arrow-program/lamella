@@ -1,0 +1,4 @@
+# Where apt gets packages. Change deb.debian.org to a mirror near you if you like
+deb http://deb.debian.org/debian trixie main
+deb http://deb.debian.org/debian trixie-updates main
+deb http://deb.debian.org/debian-security trixie-security main

@@ -1,12 +1,12 @@
-// Network cards: Intel e1000 family (VirtualBox / QEMU / older real machines) and virtio-net. No interrupts. nic_poll hands over what has arrived
+// Network cards: Intel e1000 family (VirtualBox / QEMU / older real machines), virtio-net and Realtek RTL8139 (the standard one of UTM). No interrupts. nic_poll hands over what has arrived
 #include "k.h"
 u32 nic_pci=~0u,nic_rx,nic_tx,nic_drop; u8 nic_mac[6]; const char*nic_name="none";
 #define NR 64          // Number of receive buffers (2KB each)
 #define NT 32
-static int kind,ri,ti; static u8*rb,*tb;   // kind: 1=e1000 2=virtio
+static int kind,ri,ti; static u8*rb,*tb;   // kind: 1=e1000 2=virtio 3=rtl8139
 static u8*pages_of(u64 bytes){ u64 p=alloc_range(PGUP(bytes)>>12); return p?P2V(p):NULL; }
 #define FENCE __asm__ volatile("mfence":::"memory")
-int nic_id(u32 id){ u32 v=id&0xffff,d=id>>16; if(v==0x1af4) return d==0x1000||d==0x1041; return v==0x8086&&(d==0x100e||d==0x100f||d==0x1004||d==0x10d3); }
+int nic_id(u32 id){ u32 v=id&0xffff,d=id>>16; if(v==0x1af4) return d==0x1000||d==0x1041; if(v==0x10ec) return d==0x8139||d==0x8138; return v==0x8086&&(d==0x100e||d==0x100f||d==0x1004||d==0x10d3); }
 
 // ---- e1000 ----
 struct ed { u64 a; u16 len; u16 x; u8 st,err; u16 sp; };   // Receiving. When sending, low half of x=0, high half=command
@@ -34,14 +34,27 @@ static int virtio_init(void){
     for(int i=0;i<n;i++){ v->d[i]=(struct vd){V2P((q?tb:rb)+i*2048),2048,q?0:2,0}; v->av[2+i]=i; } if(!q) v->av[1]=n; C16(28)=1; }
   C8(20)=15; FENCE; *Q[0].no=0; nic_name="virtio-net"; return kind=2; }
 
-int nic_init(void){ if(kind) return 0; if(nic_pci==~0u) return -ENODEV; rb=pages_of(NR*2048); tb=pages_of(NT*2048); if(!rb||!tb) return -ENOMEM; int e=(pci_r(nic_pci,0)&0xffff)==0x1af4?virtio_init():e1000_init(); if(e<0){ free_range(V2P(rb),NR/2); free_range(V2P(tb),NT/2); nic_pci=~0u; return e; } return 0; }
-int nic_link(void){ return kind==1?!!(E(8)&2):kind==2; }
+// ---- RTL8139 ----
+static u16 rio; static u32 rpos;   // I/O ports, and the place in the ring that is read next. rb is one ring of 32 KB here, where a packet at the end may stick out
+static void rtl_start(void){
+  outb(rio+0x37,0x10); for(int i=0;i<1000000&&(inb(rio+0x37)&0x10);i++); outw(rio+0x3c,0); outl(rio+0x30,V2P(rb)); rpos=0; ti=0; outb(rio+0x37,0x0c); outl(rio+0x40,0x03000700); outl(rio+0x44,0x0000f78e); outw(rio+0x38,0xfff0); outl(rio+8,~0u); outl(rio+12,~0u); outw(rio+0x3e,0xffff); }
+static int rtl_init(void){
+  rio=pci_r(nic_pci,0x10)&0xfffc; if(!rio) return -EIO; pci_w(nic_pci,4,(pci_r(nic_pci,4)&0xffff)|5); outb(rio+0x52,0); int s=0; for(int i=0;i<6;i++) s|=nic_mac[i]=inb(rio+i); if(!s||nic_mac[0]&1) return -EIO; rtl_start(); nic_name="rtl8139"; return kind=3; }
+static void rtl_poll(void(*in)(u8*,u32)){
+  for(int k=0;k<NR&&!(inb(rio+0x37)&1);k++){ __asm__ volatile("lfence":::"memory"); volatile u16*h=(void*)(rb+rpos); u32 st=h[0],n=h[1]; if(n==0xfff0) break;   // Still arriving
+    if(!(st&1)||n<8||n>1522){ nic_drop++; rtl_start(); return; } nic_rx++; in(rb+rpos+4,n-4); rpos=((rpos+n+4+3)&~3u)%32768; outw(rio+0x38,rpos-16); }
+  u16 s=inw(rio+0x3e); if(s) outw(rio+0x3e,s); }
+
+int nic_init(void){ if(kind) return 0; if(nic_pci==~0u) return -ENODEV; rb=pages_of(NR*2048); tb=pages_of(NT*2048); if(!rb||!tb) return -ENOMEM; int v=pci_r(nic_pci,0)&0xffff,e=v==0x1af4?virtio_init():v==0x10ec?rtl_init():e1000_init(); if(e<0){ free_range(V2P(rb),NR/2); free_range(V2P(tb),NT/2); nic_pci=~0u; return e; } return 0; }
+int nic_link(void){ return kind==1?!!(E(8)&2):kind==3?!(inb(rio+0x58)&4):kind==2; }
 // Send one. Dropped if all send buffers are in use (TCP sends it again)
 void nic_send(const void*p,u32 n){
   if(!kind||n>1514) return; u8*b=tb+ti*2048; u32 l=MAX(n,60);
   if(kind==1){ volatile struct ed*d=&td[ti]; if(!(d->st&1)){ nic_drop++; return; } memcpy(b,p,n); memset(b+n,0,l-n); d->len=l; d->st=0; d->x=0x0b<<8; FENCE; ti=(ti+1)%NT; E(0x3818)=ti; }
+  else if(kind==3){ u16 r=rio+0x10+ti*4; if(!(inl(r)&0x2000)){ nic_drop++; return; } memcpy(b,p,n); memset(b+n,0,l-n); FENCE; outl(rio+0x20+ti*4,V2P(b)); outl(r,l|48u<<16); ti=(ti+1)%4; }   // Only 4 places for sending
   else { struct vq*v=&Q[1]; if((u16)(v->av[1]-v->us[1])>=NT){ nic_drop++; return; } memset(b,0,12); memcpy(b+12,p,n); memset(b+12+n,0,l-n); v->d[ti].l=12+l; v->av[2+ti]=ti; FENCE; v->av[1]++; FENCE; *v->no=1; ti=(ti+1)%NT; }
   nic_tx++; }
 void nic_poll(void(*in)(u8*,u32)){
   if(kind==1){ int last=-1; for(int k=0;k<NR&&(rd[ri].st&1);k++){ __asm__ volatile("lfence":::"memory"); u32 n=rd[ri].len; if((rd[ri].st&2)&&!rd[ri].err&&n<=2048){ nic_rx++; in(rb+ri*2048,n); } rd[ri].st=0; last=ri; ri=(ri+1)%NR; } if(last>=0){ FENCE; E(0x2818)=last; } }
+  else if(kind==3) rtl_poll(in);
   else if(kind==2){ struct vq*v=&Q[0]; int k=0; for(;k<NR&&v->seen!=v->us[1];k++){ __asm__ volatile("lfence":::"memory"); volatile u32*u=(volatile u32*)(v->us+2)+(v->seen%NR)*2; u32 id=u[0],n=u[1]; v->seen++; if(id<NR){ if(n>12&&n<=2048){ nic_rx++; in(rb+id*2048+12,n-12); } v->av[2+v->av[1]%NR]=id; FENCE; v->av[1]++; } } if(k){ FENCE; *v->no=0; } } }

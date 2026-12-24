@@ -3,7 +3,7 @@ import concurrent.futures as cf, sys, struct
 from vm import VM, R
 N = ("-nodefaults", "-vga", "none")
 C = {"A-VGA": ("-device", "VGA"), "B-virtio-gpu-pci": ("-device", "virtio-gpu-pci"), "C-bochs-display": ("-device", "bochs-display"), "D-virtio-vga": ("-device", "virtio-vga"),
-     "E-cirrus": ("-device", "cirrus-vga"), "F-virtio-gpu-q35": ("-machine", "q35", "-device", "virtio-gpu-pci"), "G-none": ()}
+     "E-cirrus": ("-device", "cirrus-vga"), "H-qxl": ("-device", "qxl-vga"), "F-virtio-gpu-q35": ("-machine", "q35", "-device", "virtio-gpu-pci"), "G-none": ()}
 def go(k):
     v = VM(R / "build/lamella.img", 64 if "q35" not in k else 256, extra=N + C[k]); o = []
     try:

@@ -5,7 +5,7 @@ from vbox import Box, vb, R, ECHO
 def go(gpu):
     o = []; v = None; ok = lambda n, g, i="": o.append(("ok   " if g else "NG   ") + n + (f"  {i}" if i != "" else ""))
     try:
-        v = Box(gpu); v.boot(40); f = lambda n: R / f"build/vbd-{gpu}-{n}.png"; stat = lambda: v.run("desktop --stat 2>&1").split()
+        v = Box(gpu); v.boot(40); f = lambda n: R / f"build/vbd-{gpu}-{n}.png"; stat = lambda: v.run("desktop --stat 2>&1").split("\n")[0].split()
         def shot(n): v.shot(f(n)); im = Image.open(f(n)).convert("RGB"); im.load(); return im
         v.run("desktop >/tmp/desk.log 2>&1 &"); time.sleep(1.5); st = stat(); ok("start", st[-1] == "0", " ".join(st)); a = shot("1"); ok("a picture is shown", len(a.getcolors(1 << 24) or range(99)) > 20, a.size)
         v.run("term & sleep 1"); v.keys(ECHO); time.sleep(.7); b = shot("2"); ok("window and keys", ImageChops.difference(a, b).getbbox() is not None and stat()[-1] == "1")

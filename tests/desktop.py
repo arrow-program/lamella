@@ -139,6 +139,19 @@ def settings():
     finally: d.v.close()
     return "== Settings\n   " + "\n   ".join(d.o)
 
+def select():
+    """Selection box on the Display page: open, choose and cancel with mouse and keys. The screen size and the FPS limit change"""
+    d = Desk(); c = d.c; v = d.v
+    try:
+        d.start(); v.run("settings display &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.8); size = lambda: v.run("display").split()[1]; pos = lambda n="w": win(d.shot(n)); X, Y = pos(); fit = "auto" if v.run("display auto >/dev/null 2>&1; echo $?") == "0" else ""; time.sleep(.6); X, Y = pos(); s0 = size(); k = 1 if fit else 0
+        opn = lambda: (c.click(X + 540, Y + 83), time.sleep(.3)); item = lambda i: (X + 540, Y + 121 + 28 * (i + k)); opn(); a = d.shot("sel"); d.same("open the list"); c.ptr(*item(2)); time.sleep(.2); b = d.shot("sel-hot"); q = [m.getpixel((X + 620, item(i)[1])) for m in (a, b) for i in (0, 2)]; d.ok("the item under the mouse is colored", q[0] == q[3] != q[1] == q[2], q); d.same("   nothing left undrawn")
+        c.click(X + 300, Y + 300); time.sleep(.3); d.ok("a click outside only closes it", size() == s0, size()); d.same("   after closing"); opn(); c.click(*item(1)); d.ok("choosing changes it", d.wait(lambda: size() == "1024x768"), size()); time.sleep(.5); d.shot("sel-new"); d.same("   display")
+        X, Y = pos(); d.keys("down up"); time.sleep(.2); d.keys("ret"); time.sleep(.4); d.shot("sel-key"); d.same("open with a key"); d.keys("down ret"); d.ok("choose with a key", d.wait(lambda: size() == "1280x720"), size()); time.sleep(.4); d.keys("ret"); time.sleep(.3); d.keys("up esc"); time.sleep(.3); d.ok("Esc cancels", size() == "1280x720", size()); d.same("   after closing")
+        X, Y = pos(); c.click(X + 236 + 100, Y + 54 + 66 + 58 + 16); time.sleep(.4); d.ok("FPS limit", "fps 120" in v.run("cat /home/.desktop"), v.run("cat /home/.desktop").replace("\n", " / ")); d.shot("sel-fps"); d.ok("no errors in the log", v.run("cat /tmp/desk.log") == "")
+    except Exception as e: d.o.append(d.why(e))
+    finally: d.v.close()
+    return "== Selection box\n   " + "\n   ".join(d.o)
+
 def card(dev, extra, name):
     """Changes the kind of graphics card and mouse, and checks only start, movement and end"""
     d = Desk(dev, extra=extra); c = d.c
@@ -149,6 +162,6 @@ def card(dev, extra, name):
     return f"== {name}\n   " + "\n   ".join(d.o)
 if __name__ == "__main__":
     n = next((int(a[7:]) for a in sys.argv if a.startswith("--fuzz=")), 15); pick = [a for a in sys.argv[1:] if a[0] != "-"]
-    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
+    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "select": (select,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
     with cf.ThreadPoolExecutor(2) as ex:
         for f in [ex.submit(*T[k]) for k in (pick or T)]: print(f.result(), flush=True)

@@ -1,10 +1,20 @@
 """A small tool that starts QEMU, sends commands over serial and collects the results"""
-import socket, subprocess, time, re, pathlib, tempfile, shutil, os
+import codecs, socket, subprocess, time, re, pathlib, tempfile, shutil, os
 R = pathlib.Path(__file__).resolve().parent.parent
+def sparse(a, b, size=0):
+    """Copies only the parts with contents. Even when grown to size (bytes), it only takes up what was written"""
+    with open(b, "wb") as g:
+        subprocess.run(["fsutil", "sparse", "setflag", str(b)], stdout=subprocess.DEVNULL, check=True); n = 0; z = bytes(1 << 20)
+        with open(a, "rb") as f:
+            while d := f.read(1 << 20):
+                if d != z[:len(d)]: g.seek(n); g.write(d)
+                n += len(d)
+        if g.tell() < max(n, size): g.seek(max(n, size) - 1); g.write(b"\0")   # truncate would write all the zeros in between
 class VM:
-    def __init__(s, img=None, mem=128, copy=True, extra=(), drive=None):
+    dec = property(lambda s: s.__dict__.setdefault("_dec", codecs.getincrementaldecoder("utf8")("replace")))   # so that multibyte text is not broken where the received data is split
+    def __init__(s, img=None, mem=128, copy=True, extra=(), drive=None, grow=0):
         s.dir = pathlib.Path(tempfile.mkdtemp(prefix="lamella-")); s.img = pathlib.Path(img or R / "build/test.img")
-        if copy: shutil.copy(s.img, s.dir / "t.img"); s.img = s.dir / "t.img"
+        if copy: (sparse(s.img, s.dir / "t.img", grow << 20) if grow else shutil.copy(s.img, s.dir / "t.img")); s.img = s.dir / "t.img"   # grow: a large disk (MB)
         ps = []
         for _ in range(2):
             k = socket.socket(); k.bind(("127.0.0.1", 0)); ps.append(k)
@@ -27,7 +37,7 @@ class VM:
             try:
                 d = s.s.recv(65536)
                 if not d: break
-                s.out += d.decode("utf8", "replace")
+                s.out += s.dec.decode(d)
             except socket.timeout:
                 if "KERNEL PANIC" in s.out: break
         raise TimeoutError(f"{pat!r} did not arrive. Last output:\n{s.out[-1800:]}")

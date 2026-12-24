@@ -18,7 +18,7 @@ typedef signed char i8; typedef short i16; typedef int i32; typedef long long i6
 enum { EPERM=1, ENOENT=2, ESRCH=3, EINTR=4, EIO=5, ENXIO=6, E2BIG=7, ENOEXEC=8, EBADF=9, ECHILD=10, EAGAIN=11,
   ENOMEM=12, EACCES=13, EFAULT=14, EBUSY=16, EEXIST=17, EXDEV=18, ENODEV=19, ENOTDIR=20, EISDIR=21, EINVAL=22, EMFILE=24,
   ENOTTY=25, EFBIG=27, ENOSPC=28, ESPIPE=29, EROFS=30, EPIPE=32, ERANGE=34, ENAMETOOLONG=36, ENOSYS=38, ENOTEMPTY=39,
-  ELOOP=40, ENOTSOCK=88, EDESTADDRREQ=89, EMSGSIZE=90, EPROTONOSUPPORT=93, EOPNOTSUPP=95, EAFNOSUPPORT=97, EADDRINUSE=98, EADDRNOTAVAIL=99, ENETDOWN=100, ENETUNREACH=101,
+  ELOOP=40, ENOTSOCK=88, EDESTADDRREQ=89, EMSGSIZE=90, EPROTOTYPE=91, EPROTONOSUPPORT=93, EOPNOTSUPP=95, EAFNOSUPPORT=97, EADDRINUSE=98, EADDRNOTAVAIL=99, ENETDOWN=100, ENETUNREACH=101,
   ECONNRESET=104, EISCONN=106, ENOTCONN=107, ETIMEDOUT=110, ECONNREFUSED=111, EALREADY=114, EINPROGRESS=115, ERESTART=512 };
 
 enum { SIGHUP=1, SIGINT=2, SIGQUIT=3, SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGUSR1=10, SIGSEGV=11, SIGPIPE=13,
@@ -30,6 +30,8 @@ struct regs { u64 r15,r14,r13,r12,rbp,rbx,r11,r10,r9,r8,rax,rcx,rdx,rsi,rdi,vec,
 // ---- I/O instructions ----
 static inline void outb(u16 p, u8 v){ __asm__ volatile("outb %0,%1"::"a"(v),"Nd"(p)); }
 static inline void outw(u16 p, u16 v){ __asm__ volatile("outw %0,%1"::"a"(v),"Nd"(p)); }
+static inline void outl(u16 p, u32 v){ __asm__ volatile("outl %0,%1"::"a"(v),"Nd"(p)); }
+static inline u32 inl(u16 p){ u32 v; __asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline u8 inb(u16 p){ u8 v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline u16 inw(u16 p){ u16 v; __asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline void wrmsr(u32 m, u64 v){ __asm__ volatile("wrmsr"::"c"(m),"a"((u32)v),"d"((u32)(v>>32))); }
@@ -70,15 +72,15 @@ int zero_user(u64, u64);
 
 // ---- fs.c ----
 enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
-enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG, DEV_EVENT };
 struct dentry { struct dentry *next; struct inode *ino; u64 seq; u8 sys; char name[]; };   // sys: a name that came with the system
 struct ext { u32 at, blk, n; }; struct gone { struct gone *next; char name[]; };   // n pages of a file from page at are in blocks from blk / name of a deleted system file
 struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
   u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe;
-  struct dentry *last, *cur; struct gone *gone; struct ext *ext; u32 nx, cx, nd, chgs, hid; u8 vol, base, mod, attr, ins, hom; u32 sys; u8 *mem; u64 bsz; struct inode *ln, *lp; };   // vol: never saved  base: the first bsz bytes are inside the system (from sys on the disk, or mem). The rest is in kernel/disk.c
+  struct dentry *last, *cur; struct gone *gone; struct ext *ext; u32 nx, cx, nd, chgs, hid; u8 vol, base, mod, attr, ins, hom, pkg; u32 sys; u8 *mem; u64 bsz; struct inode *ln, *lp; };   // vol: never saved  base: the first bsz bytes are inside the system (from sys on the disk, or mem). The rest is in kernel/disk.c
 struct pipe { u8 *buf; u32 r, w, readers, writers; };
 #define PIPESZ 65536
-struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; struct sock *sk; };
+struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; struct sock *sk; struct ux *ux; struct ev *ev; int watched; };   // watched: how many epolls watch it
 #define NFD 256
 struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
 extern struct inode *root;
@@ -104,14 +106,14 @@ enum { RUN, SLEEP, STOPPED, ZOMBIE };
 struct sigact { u64 handler, flags, restorer, mask; };
 struct sighand { int refs; struct sigact a[65]; };
 struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, code, dead; struct task *parent, *leader;
-  u64 kstack, rsp; struct mm *mm; struct files *files; struct sighand *sig; void *chan; u64 wake; int timedout;
+  u64 kstack, rsp; struct mm *mm; struct files *files; struct sighand *sig; void *chan; u64 wake, wns; int timedout, hot;
   u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
   u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
   u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen; u8 fpu[512+16]; };
 #define KSTK 2     // Kernel stack of each process: 16KB
 extern struct task *current, *tasks; extern u64 ticks;
 #define FPU(t) ((void*)(((u64)(t)->fpu + 15) & ~15ULL))
-void sched_init(void); void schedule(void); int sleep_on(void *chan, u64 deadline); void wakeup(void*); int wakeup_n(void*, int);
+void sched_init(void); void schedule(void); void sched_fair(void); extern int resched; int sleep_on(void *chan, u64 deadline); int sleep_ns(void *chan, u64 ns); void timer_arm(void); void wakeup(void*); int wakeup_n(void*, int);
 void poll_wake(void); extern int poll_chan;
 i64 do_clone(struct regs*, u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls); void do_exit(int code) __attribute__((noreturn));
 void do_exit_group(int code) __attribute__((noreturn)); i64 do_wait(int pid, u64 ustat, int opt, u64 ru);
@@ -139,10 +141,10 @@ i64 ptmx_read(struct tty*, u64, u64, int); i64 ptmx_write(struct tty*, u64, u64)
 
 // ---- input.c ----
 enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE };
-extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); void mouse_byte(u8);
+extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); extern u64 in_poll; void mouse_byte(u8);
 void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
-int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush later */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
+int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush later */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_match(u32 lba, const void *want, void *buf); int hda_unit(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
 struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs; };
 enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8, BF_ESC=16 };   // Trying / Shift, just once / the new version failed, went back / from a CD / Esc on the start screen
 struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs, splash, test; u8 pad[96]; };   // skip: groups left out (user/upd.h) fs: save format it can read (0=up to 0.3 1=kernel/disk.c) splash: knows the start screen test: for tests
@@ -158,9 +160,20 @@ struct sock; struct msg { u64 name; u32 nlen, p; u64 iov, niov, ctl, cl; u32 fl,
 void net_init(void); void net_tick(void); void net_poll(void); int net_info(char*, int); int net_resolv(char*, int); int net_cons(char*, int); i64 net_mon(u64 *pos, u64, u64 n); int net_cmd(const char*);
 struct sock *sock_new(int type, int proto, int *err); void sock_close(struct sock*); i64 sock_connect(struct sock*, u64, u32, int nb); int sock_poll(struct sock*); i64 sock_rw(struct sock*, u64, u64, int nb, int w);
 i64 sock_send(struct sock*, u64 um, struct msg*, int fl, int nb); i64 sock_recv(struct sock*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 sock_ctl(struct sock*, int nr, u64, u64, u64, u64, int nb);
+extern u8 sys_missing[64];
+// ---- event.c ----
+extern u32 poll_gen; extern u64 poll_next; struct ev; void ev_close(struct ev*); void ev_forget(struct file*); i64 ev_fd(u32, int); i64 ev_mem(int); int ev_poll(struct ev*); i64 ev_read(struct ev*, u64, u64, int nb); i64 ev_write(struct ev*, u64, u64, int nb);
+i64 tm_new(int clk, int fl); i64 tm_set(struct ev*, int fl, u64, u64 old); i64 tm_get(struct ev*, u64); i64 ep_new(int fl); i64 ep_ctl(struct ev*, int op, int fd, u64); i64 ep_wait(struct ev*, u64, int max, i64 ns);
+// ---- unix.c ----
+struct ux; i64 ux_socket(int type, u64 pair); void ux_close(struct ux*); i64 ux_send(struct ux*, u64 um, struct msg*, int fl, int nb); i64 ux_recv(struct ux*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 ux_rw(struct ux*, u64, u64, int nb, int w); int ux_poll(struct ux*); int ux_ready(struct ux*); i64 ux_ctl(struct ux*, int nr, u64, u64, u64, u64, int nb);
+int fd_alloc(struct file*, int cloexec); int fd_link(const char *path, char*, int max);
 void krand(void*, u64); void rand_mix(u64);
 
 // ---- update.c / usb.c ----
 int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);
-extern u32 usb_pci, usb_seq, usb_secs; int usb_init(void); int usb_open(void); int usb_read(u32 lba, void*, u32 n); void usb_tick(void);
+void kbd_scan(u8 c); void in_mouse(int abs, int b, int x, int y, int z);
+extern u32 usb_pcis[4], usb_seq, usb_secs; extern int usb_npci; int usb_start(char*,int); void usb_poll(void);
+enum { USB_STICK=1, HID_KBD, HID_MOUSE, HID_TABLET, USB_HUB }; struct usbif { int kind,ifn,in,out,min,mout,iv; }; int usb_parse(const u8*, int n, struct usbif*); void hid_report(int kind, u8 *last, const u8*, int n); void hid_gone(int kind, u8 *last); void hid_tick(void); int hid_tablet_ok(const u8*);
+extern u32 usb2_pcis[16]; extern int usb2_n; struct udev2; int usb2_init(void); int usb2_scan(void); int usb2_poll(void); int usb2_kinds(void); struct udev2 *usb2_stick(void); int usb2_bulk(struct udev2*, int in, u64 p, u32 n);   // USB 1.1 and 2.0 (kernel/usb2.c)
+int usb_init(void); int usb_open(void); int usb_read(u32 lba, void*, u32 n); void usb_tick(void);
 u32 pci_r(u32 d, int o); void pci_w(u32 d, int o, u32 v); u64 pci_bar(u32 d, int n); void *pci_map(u64 a, u64 n);

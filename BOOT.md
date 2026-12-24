@@ -73,7 +73,7 @@ Done once, right after an update: checks that the new version is not damaged. If
 <a name="k0"></a>
 ### K0 Kernel
 
-K1 to K8 together.
+K1 to K9 together.
 
 <a name="k1"></a>
 ### K1 Memory
@@ -108,12 +108,17 @@ Applies the saved changes. Press S to start without them. They are not deleted.
 <a name="k7"></a>
 ### K7 Network card
 
-Sets up the network card. Try changing it to e1000 or virtio-net, or remove it.
+Sets up the network card. Try changing it to e1000, virtio-net or rtl8139, or remove it.
 
 <a name="k8"></a>
 ### K8 Network address
 
 Waits for an address in the background. The start goes on even if this never ends.
+
+<a name="k9"></a>
+### K9 USB
+
+Looks for USB keyboards, mice and tablets. If it stops here, unplug USB devices, or turn USB off in the settings of the virtual machine.
 
 ## Programs (teal)
 

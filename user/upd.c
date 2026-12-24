@@ -44,7 +44,7 @@ static int boot_write(const char*s){ i64 f=open("/dev/boot",O_WR,0); if(f<0) ret
 const char*upd_switch(void){ return boot_write("try")?"cannot write the boot record":NULL; }
 static u8 buf[65536];
 static void hsum(struct sha*s,struct uhdr h){ memset(h.sha,0,32); memset(h.sig,0,64); sha_init(s); sha_add(s,&h,512); }
-u32 upd_group(const char*n){ static const struct { u32 g; const char*p; } L[]={{G_DESK,"bin/desktop"},{G_DESK,"bin/term"},{G_DESK,"bin/files"},{G_DESK,"bin/settings"},{G_DESK,"bin/updater"},{G_DESK,"bin/network"},{G_DESK,"lamella/icons.bin"},{G_FONT,"lamella/fonts/"},{G_WIN,"bin/winrun"},{G_WIN,"windows/"},{G_LINUX,"linux/"},{G_BOOT,"lamella/boot.bin"}}; for(int i=0;i<(int)(sizeof L/sizeof*L);i++) if(!strncmp(n,L[i].p,strlen(L[i].p))) return L[i].g; return 0; }
+u32 upd_group(const char*n){ static const struct { u32 g; const char*p; } L[]={{G_DESK,"bin/desktop"},{G_DESK,"bin/term"},{G_DESK,"bin/files"},{G_DESK,"bin/settings"},{G_DESK,"bin/updater"},{G_DESK,"bin/network"},{G_DESK,"bin/fps"},{G_DESK,"lamella/icons.bin"},{G_FONT,"lamella/fonts/"},{G_WIN,"bin/winrun"},{G_WIN,"windows/"},{G_LINUX,"linux/"},{G_APT,"bin/apt"},{G_APT,"bin/dpkg"},{G_APT,"etc/apt/"},{G_BOOT,"lamella/boot.bin"}}; for(int i=0;i<(int)(sizeof L/sizeof*L);i++) if(!strncmp(n,L[i].p,strlen(L[i].p))) return L[i].g; return 0; }
 int upd_read(struct upd*u,void*b,u64 n,u64 off){ return uread(u,b,n,off); }
 // Goes through the system files (tar) in steps of 512 bytes and skips files of unwanted groups
 struct filt { u32 skip; u64 left; int keep; };

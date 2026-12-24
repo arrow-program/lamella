@@ -38,6 +38,41 @@ begin:
 1:
     mov $3, %ax             # 80x25 text
     int $0x10
+    pushfl                  # Is this a 64-bit CPU. Without this check it would restart over and over
+    popl %eax
+    mov %eax, %ecx
+    xor $0x200000, %eax
+    pushl %eax
+    popfl
+    pushfl
+    popl %eax
+    xor %ecx, %eax
+    test $0x200000, %eax
+    jz no64                 # A very old one without cpuid
+    mov $0x80000000, %eax
+    cpuid
+    cmp $0x80000001, %eax
+    jb no64
+    mov $0x80000001, %eax
+    cpuid
+    test $0x20000000, %edx
+    jnz 2f
+no64:
+    mov $s_no64, %si
+1:  lodsb
+    test %al, %al
+    jz 3f
+    mov $0x0e, %ah
+    mov $7, %bx
+    int $0x10
+    jmp 1b
+3:  hlt
+    jmp 3b
+s_no64:
+    .ascii "Lamella needs a 64-bit (x86_64) computer.\r\n\r\n"
+    .ascii "This one is 32-bit. If it is a virtual machine, change its architecture\r\n"
+    .asciz "or type to x86_64 / 64-bit. In UTM, make a new one and choose x86_64."
+2:
     mov $0x2401, %ax        # A20
     int $0x15
     in $0x92, %al

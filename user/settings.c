@@ -39,6 +39,7 @@ int updater(void){
 
 // ---- Settings: pages on the left, contents on the right. The order of drawing the widgets is also the order of Tab ----
 static int put(const char*f,const char*s){ i64 k=open(f,O_RDWR,0),r=-1; if(k>=0){ r=write(k,s,strlen(s)); close(k); } return r<0?-1:0; }
+static void keymap(const char*s){ put("/dev/keymap",s); i64 f=open("/etc/keymap",O_WR|O_CREAT|O_TRUNC,0644); if(f>=0){ write(f,s,2); write(f,"\n",1); close(f); } }   // Remembered: /etc/rc reads it at the start
 static void get(const char*f,char*b,int n){ b[0]=0; i64 k=open(f,0,0); if(k<0) return; i64 r=read(k,b,n-1); b[r>0?r:0]=0; close(k); }
 static const char*word(const char*b,const char*key,char*o,int n){ o[0]=0; const char*p=strstr(b,key); if(!p) return o; p+=strlen(key); while(*p==' ') p++; int i=0; while(*p&&*p!='\n'&&i<n-1) o[i++]=*p++; o[i]=0; return o; }
 enum { SIDE=184, X0=SIDE+16 };
@@ -49,16 +50,31 @@ static int focus(int x,int y,int w,int h,int r,u32 under){   // Draws a frame if
 static int button(int x,int y,int w,const char*l,int on){ int k=focus(x,y,w,32,R_BTN,T.card); return ui_button(E,x,y,w,32,l,on)||k; }
 static int toggle(int x,int y,int on,u32 under){   // The position of the knob and the text show it too, not only the color
   int k=focus(x,y,88,26,13,under); g_text(&G,x+4,y+4,on?"On":"Off",-1,T.text); g_round(&G,x+40,y+1,46,24,12,on?T.pri:T.btn_line); if(!on) g_round(&G,x+42,y+3,42,20,10,T.field); g_round(&G,on?x+66:x+45,y+5,16,16,8,on?T.on:T.btn_line); return k||(E->type==EV_UP&&inside(x,y,88,26)); }
+// Selection box. A press opens the list, and the chosen number is returned at the next drawing (-1 if none). The list is drawn last, on top of the other widgets
+static struct { int on,id,x,y,w,n,cur,hot,got; const char*const*it; } P={.got=-1}; enum { PH=28 };
+static void chev(int x,int y,u32 c){ for(int i=0;i<5;i++){ g_fill(&G,x+i,y+i,2,1,c); g_fill(&G,x+9-i,y+i,2,1,c); g_fill(&G,x+i,y+i+1,2,1,c); g_fill(&G,x+9-i,y+i+1,2,1,c); } }
+static int choice(int id,int x,int y,int w,const char*now,const char*const*it,int n,int cur){
+  int k=focus(x,y,w,32,R_BTN,T.card); g_round(&G,x,y,w,32,R_BTN,P.on&&P.id==id?T.pri:T.btn_line); g_round(&G,x+1,y+1,w-2,30,R_BTN-1,T.field); g_text(&G,x+12,y+7,now,g_fit(now,-1,w-44,NULL),T.text); chev(x+w-24,y+13,T.text);
+  if(P.got>=0&&P.id==id){ int g=P.got; P.got=-1; return g; } if(k||(E->type==EV_DOWN&&E->code==1&&inside(x,y,w,32))){ int h=n*PH+8; P.on=1; P.id=id; P.x=x; P.y=y+36+h<=gh-4?y+36:MAX(4,gh-4-h); P.w=w; P.n=n; P.cur=cur; P.hot=cur; P.it=it; E->type=EV_NONE; } return -1; }
+// While it is open, every event belongs to the list. 1=draw again
+static int choosing(struct uev*e){
+  int i=e->x>=P.x&&e->x<P.x+P.w&&e->y>=P.y+4&&e->y<P.y+4+P.n*PH?(e->y-P.y-4)/PH:-1,k=e->code,h=P.hot; if(e->type==EV_MOVE){ if(i<0||i==h) return 0; P.hot=i; return 1; } if(e->type==EV_UP||e->type==EV_WHEEL) return 0;
+  if(e->type==EV_DOWN){ P.on=0; P.got=i; } else if(e->type==EV_KEY){ if(k==K_UP) P.hot=h<=0?P.n-1:h-1; else if(k==K_DOWN) P.hot=(h+1)%P.n; else { P.on=0; if(k=='\r'||k==' ') P.got=h; } } else if(e->type==EV_SIZE||e->type==EV_CLOSE) P.on=0; if(e->type==EV_DOWN||e->type==EV_KEY) e->type=EV_NONE; return 1; }
+static void list(void){
+  int h=P.n*PH+8; g_round(&G,P.x,P.y,P.w,h,R_WIN,T.btn_line); g_round(&G,P.x+1,P.y+1,P.w-2,h-2,R_WIN-1,T.field);
+  for(int i=0;i<P.n;i++){ int y=P.y+4+i*PH; if(i==P.hot) g_round(&G,P.x+4,y,P.w-8,PH,R_BTN,T.acc); u32 c=i==P.hot?T.on:T.text; if(i==P.cur) g_round(&G,P.x+12,y+10,8,8,4,i==P.hot?T.on:T.pri); g_text(&G,P.x+28,y+5,P.it[i],-1,c); } }
 static int row(int h,const char*t,const char*d,u32 c){ int y=cy; g_round(&G,X0,y,gw-X0-16,h,R_WIN,T.card); g_text(&G,X0+16,y+11,t,-1,T.text); if(d) g_text(&G,X0+16,y+31,d,g_fit(d,-1,gw-X0-48,NULL),c); cy+=h+8; return y; }
 static void value(int y,const char*k,const char*v){ g_text(&G,X0+16,y,k,-1,T.dim); g_text(&G,X0+150,y,v,g_fit(v,-1,gw-X0-182,NULL),T.text); }
-static void save(int tx,int co,int big){ char b[128]; snprintf(b,128,"text %d\ncolor %d\n%s%s%s",tx,co,big?"pointer 1\n":"",was?"was 1\n":"",adv?"settings advanced\n":""); i64 o=open("/home/.desktop",O_WR|O_CREAT|O_TRUNC,0644); if(o<0) return; write(o,b,strlen(b)); close(o); struct req q={RQ_THEME}; gui_send(&q); }
+static void save(int tx,int co,int big){ char b[128]; char fp[16]=""; if(g_fps!=240) snprintf(fp,16,"fps %d\n",g_fps); snprintf(b,128,"text %d\ncolor %d\n%s%s%s%s%s",tx,co,fp,g_meter?"meter 1\n":"",big?"pointer 1\n":"",was?"was 1\n":"",adv?"settings advanced\n":""); i64 o=open("/home/.desktop",O_WR|O_CREAT|O_TRUNC,0644); if(o<0) return; write(o,b,strlen(b)); close(o); struct req q={RQ_THEME}; gui_send(&q); }
 #define RX(w) (gw-32-(w))
 
 static int p_display(void){
-  static const char*sz[]={"800x600","1024x768","1280x720","1280x800","1600x900","1920x1080"}; int d[2]={0},re=0; i64 f=open("/dev/display",O_RDWR,0); ioctl(f,0x4c01,d); char now[24],b[80]; snprintf(now,24,"%dx%d",d[0],d[1]); int hs[2],fit=ioctl(f,0x4c03,hs)>=0; char hint[24]; snprintf(hint,24,"%dx%d",hs[0],hs[1]); snprintf(b,80,fit?"Now %s. Follows the window when you resize it.":"Now %s. Choose the size that fits your screen.",now); int y=row(fit?184:144,"Screen size",err[0]?err:b,err[0]?T.danger:T.dim),w=(gw-X0-64)/3;
-  for(int i=0;i<6;i++) if(button(X0+16+i%3*(w+8),y+58+i/3*40,w,sz[i],!strcmp(sz[i],now))){ i64 r=write(f,sz[i],strlen(sz[i])); if(r<0) snprintf(err,64,"%s is not available here.",sz[i]); else err[0]=0; re=1; }
-  if(fit&&button(X0+16,y+138,w,"Fit the window",!strcmp(hint,now))){ write(f,"auto",4); err[0]=0; re=1; } close(f);
-  if(adv){ get("/dev/display",b,80); char*p=strchr(b,'\n'); if(p) *p=0; row(58,"Display driver",b,T.dim); } return re; }
+  static const char*const sz[]={"Fit the window","800x600","1024x768","1280x720","1280x800","1600x900","1920x1080","2560x1440"}; int d[2]={0},re=0,w; i64 f=open("/dev/display",O_RDWR,0); ioctl(f,0x4c01,d); char now[24],b[80]; snprintf(now,24,"%dx%d",d[0],d[1]); int hs[2],fit=ioctl(f,0x4c03,hs)>=0,s0=!fit,cur=-1;
+  int y=row(58,"Screen size",err[0]?err:fit?"Follows the window.":"What fits your screen.",err[0]?T.danger:T.dim); for(int i=1;i<8;i++) if(!strcmp(sz[i],now)) cur=i; if(fit&&hs[0]==d[0]&&hs[1]==d[1]) cur=0;
+  int g=choice(1,RX(168),y+13,168,now,sz+s0,8-s0,cur-s0); if(g>=0){ g+=s0; const char*t=g?sz[g]:"auto"; i64 r=write(f,t,strlen(t)); if(r<0) snprintf(err,64,"%s is not available here.",sz[g]); else err[0]=0; re=1; } close(f);
+  static const int fr[]={60,120,144,240,1000}; get("/dev/display",b,80); y=row(104,"Frames per second",!strncmp(b,"vbox ",5)?"This display shows only 50. Choose VMSVGA for more.":"The most drawn in a second. Idle draws nothing.",T.dim); w=(gw-X0-72)/6;
+  for(int i=0;i<5;i++){ snprintf(b,16,i<4?"%d":"Max",fr[i]); if(button(X0+16+i*(w+4),y+58,w,b,g_fps==fr[i])){ g_fps=fr[i]; save(g_mode,g_theme,g_big); re=1; } } if(button(X0+16+5*(w+4),y+58,w,"Test",0)){ char*q[]={"fps",NULL}; launch(q,NULL); }
+  if(adv){ y=row(58,"Show the number","On the bar, next to the date.",T.dim); if(toggle(RX(88),y+16,g_meter,T.card)){ g_meter=!g_meter; save(g_mode,g_theme,g_big); re=1; } get("/dev/display",b,80); char*p=strchr(b,'\n'); if(p) *p=0; row(58,"Display driver",b,T.dim); } return re; }
 static int p_look(void){
   static const char*cl[]={"Blue","Teal"},*tm[]={"Dots","Smooth","ClearType"}; int y=row(58,"Color",g_theme==2?"High contrast is on.":"Windows and desktop.",T.dim); for(int i=0;i<2;i++) if(button(RX(204)+i*104,y+13,96,cl[i],g_theme==i)){ was=i; save(g_mode,i,g_big); }
   if(adv){ y=row(100,"Text","How letters are drawn. ClearType is sharpest on LCD screens.",T.dim); for(int i=0;i<(g_smooth()?3:1);i++) if(button(X0+16+i*112,y+56,104,tm[i],g_mode==i)) save(i,g_theme,g_big); } return 0; }
@@ -67,7 +83,7 @@ static int p_access(void){
   y=row(58,"Large pointer","Makes the mouse pointer twice as big.",T.dim); if(toggle(RX(88),y+16,g_big,T.card)) save(g_mode,g_theme,!g_big);
   y=row(114,"Use Settings without a mouse",NULL,0); value(y+37,"Tab, arrow keys","Move. Right goes into the page."); value(y+59,"Enter or Space","Choose the item in the frame"); value(y+81,"Alt+F4","Close the window"); return 0; }
 static int p_keys(void){
-  char k[8]; get("/dev/keymap",k,8); int jp=k[0]!='u',y=row(58,"Keyboard layout","Which signs the keys type.",T.dim),re=0; if(button(RX(212),y+13,104,"Japanese",jp)) put("/dev/keymap","jp"),re=1; if(button(RX(100),y+13,100,"US",!jp)) put("/dev/keymap","us"),re=1; return re; }
+  char k[8]; get("/dev/keymap",k,8); int jp=k[0]!='u',y=row(58,"Keyboard layout","Which signs the keys type.",T.dim),re=0; if(button(RX(212),y+13,104,"Japanese",jp)) keymap("jp"),re=1; if(button(RX(100),y+13,100,"US",!jp)) keymap("us"),re=1; return re; }
 static int p_net(void){
   char b[400],w[40],t[80],v[40]; get("/dev/net",b,400); int none=!strcmp(word(b,"card ",v,40),"none"),on,re=0; on=!strcmp(word(b,"state ",w,40),"ready"); word(b,"ip ",v,40); snprintf(t,80,none?"No network card was found.":on?"Connected. This computer is %s.":!strcmp(w,"off")?"Turned off.":"Connecting...",v); int y=row(58,"Connection",t,T.dim);
   if(!none&&button(RX(104),y+13,104,on?"Turn off":"Connect",!on)){ put("/dev/net",on?"off":"dhcp"); again=10; re=1; }
@@ -83,11 +99,11 @@ static int p_start(void){
     if(s>=0&&us){ int W=gw-X0-32-200,x=MIN(s,us)*W/us; g_round(&G,X0+200+x,y+5,MAX((int)((i64)MIN(e,us-s)*W/us),6),8,3,T.acc); } y+=21; }
   return d!=d0||h!=h0; }
 static int p_store(void){
-  char b[300],w[24],t[120]; int re=0; get("/dev/disk",b,300); u64 tot=atoi(word(b,"total ",w,24)),fr=atoi(word(b,"free ",w,24)); int n=atoi(word(b,"changed ",w,24)),kept=atoi(word(b,"kept ",w,24)); word(b,"state ",w,24); int ok=!strcmp(w,"ok"),safe=!strcmp(w,"safe");
+  char b[300],w[24],t[120]; int re=0; get("/dev/disk",b,300); u64 tot=atoi(word(b,"total ",w,24)),fr=atoi(word(b,"free ",w,24)); int n=atoi(word(b,"changed ",w,24)),pk=atoi(word(b,"packages ",w,24)),kept=atoi(word(b,"kept ",w,24)); word(b,"state ",w,24); int ok=!strcmp(w,"ok"),safe=!strcmp(w,"safe");
   int y=row(98,"Disk",ok?"Your files are saved by themselves.":safe?"Safe start. Nothing is saved until you restart.":!strcmp(w,"live")?"Running from the CD. Nothing is saved.":"Files are NOT saved. Type disk in a terminal.",ok?T.dim:T.danger); if(tot){ int W=gw-X0-48,u=W*(tot-fr)/tot; snprintf(t,120,"%d MB free of %d MB",(int)(fr>>10),(int)(tot>>10)); g_text(&G,X0+16,y+70,t,-1,T.text); g_round(&G,X0+16,y+56,W,10,5,T.field); if(u>0) g_round(&G,X0+16,y+56,MAX(u,10),10,5,fr*10<tot?T.danger:T.acc); }
   if(!adv) return 0; if(kept){ snprintf(t,120,"%d MB is kept for the older version on this disk.",kept>>10); row(58,"Set aside",t,T.dim); }
-  snprintf(t,120,"You changed: %d. Type disk changes to see them.",n); y=row(n||safe?100:58,"System files",sure==3?"Restarting...":safe?"Your changes are not used in this safe start.":n?t:"You have not changed any.",T.dim);
-  if((n||safe)&&(ok||safe)&&sure!=3){ if(button(X0+16,y+56,176,sure?"Yes, undo and restart":"Undo my changes...",sure)){ if(!sure) sure=1; else if(!put("/dev/disk","reset")) sure=3,restart(); re=1; } else if(button(X0+200,y+56,120,sure==1?"Keep them":"Safe start",0)){ if(sure==1) sure=0; else if(!put("/dev/disk","safe")) sure=3,restart(); re=1; } } return re; }
+  snprintf(t,120,"You changed: %d. Type disk changes to see them.",n); y=row(n||pk||safe?100:58,"System files",sure==3?"Restarting...":sure&&pk?"The packages you added with apt are removed too.":safe?"Your changes are not used in this safe start.":n?t:pk?"You added packages with apt. Type apt list to see them.":"You have not changed any.",T.dim);
+  if((n||pk||safe)&&(ok||safe)&&sure!=3){ if(button(X0+16,y+56,176,sure?"Yes, undo and restart":"Undo my changes...",sure)){ if(!sure) sure=1; else if(!put("/dev/disk","reset")) sure=3,restart(); re=1; } else if(button(X0+200,y+56,120,sure==1?"Keep them":"Safe start",0)){ if(sure==1) sure=0; else if(!put("/dev/disk","safe")) sure=3,restart(); re=1; } } return re; }
 static int p_update(void){
   char b[160],t[120]; int live=!strcmp(S.k.state,"live"),go=0; u32 c=T.dim; b[0]=0; if(S.st==U_NEW){ snprintf(b,160,"From %s, %s",S.u.from,S.sg?"signed":"NOT signed"); if(!S.sg) c=T.danger; } else snprintf(b,160,"%s",S.err?S.err:S.st==U_DONE?"If it does not start, Lamella goes back by itself.":"Lamella looks on the internet only when you ask."); if(live) snprintf(b,160,"This system runs from the CD. Type install in a terminal.");
   int y=row(S.st==U_NEW?180:104,live?"Update":up_title(t,120),b,c); bar=(struct rect){X0+16,y+10,gw-X0-48,48}; barbg=T.card; int by=y+60; if(live) return 0; if(S.st==U_NEW) lines(X0+16,y+54,gw-X0-48,3,S.u.h.note,T.text),by=y+134;
@@ -110,10 +126,10 @@ int settings(int c,char**v){
   int pg=0; for(int i=0;c>1&&i<NPG;i++) if(!strcasecmp(v[1],PG[i].n)) pg=i; if(gui_open("Settings",660,460,I_SET)) return 1; struct uev e={0}; E=&e; char b[128]; get("/home/.desktop",b,128); adv=!!strstr(b,"settings advanced"); was=!!strstr(b,"was 1")||g_theme==1; upd_cur(&S.k); int looked=0;
   for(;;){
     // Right arrow goes into the page, left arrow back to the list
-    if(e.type==EV_CLOSE) return 0; act=0; if(e.type==EV_KEY){ int k=e.code,d=k==9?(e.mods&M_SHIFT?-1:1):k==K_DOWN||k==K_RIGHT?1:k==K_UP||k==K_LEFT?-1:0; if(d&&nfoc){ foc=k==K_RIGHT&&foc<=NPG&&foc>=0&&nfoc>NPG+1?NPG+1:k==K_LEFT&&foc==NPG+1?pg:foc<0?(d>0?pg:nfoc-1):(foc+d+nfoc)%nfoc; kb=1; } if((k=='\r'||k==' ')&&kb) act=1; }
+    if(P.on&&!choosing(&e)){ gui_wait(&e,-1,-1); continue; } if(e.type==EV_CLOSE) return 0; act=0; if(e.type==EV_KEY){ int k=e.code,d=k==9?(e.mods&M_SHIFT?-1:1):k==K_DOWN||k==K_RIGHT?1:k==K_UP||k==K_LEFT?-1:0; if(d&&nfoc){ foc=k==K_RIGHT&&foc<=NPG&&foc>=0&&nfoc>NPG+1?NPG+1:k==K_LEFT&&foc==NPG+1?pg:foc<0?(d>0?pg:nfoc-1):(foc+d+nfoc)%nfoc; kb=1; } if((k=='\r'||k==' ')&&kb) act=1; }
     fi=0; int np=pg,na=adv; g_fill(&G,0,0,gw,gh,T.panel); g_fill(&G,0,0,SIDE,gh,T.card);
     for(int i=0;i<NPG;i++){ int y=12+i*40; int k=focus(8,y,SIDE-16,36,R_BTN,T.card); if(k||(e.type==EV_DOWN&&e.code==1&&inside(8,y,SIDE-16,36))) np=i; if(i==pg){ g_round(&G,8,y,SIDE-16,36,R_BTN,T.btn); g_round(&G,8,y+9,4,18,2,T.pri); } glyph_(22,y+10,PG[i].icon); g_text(&G,48,y+9,PG[i].n,-1,T.text); }
     g_fill(&G,16,gh-52,SIDE-32,1,T.line); g_text(&G,16,gh-34,"Advanced",-1,T.text); if(toggle(SIDE-92,gh-38,adv,T.card)) na=!adv;
     if(np!=pg||na!=adv){ if(na!=adv){ adv=na; save(g_mode,g_theme,g_big); } if(np!=pg) foc=np; pg=np; sure=0; err[0]=0; e.type=EV_NONE; continue; }
-    g_title(&G,X0,14,PG[pg].n,T.text); cy=54; int r=PG[pg].f(); nfoc=fi; if(r){ e.type=EV_NONE; continue; } present(&e); if(!looked&&pg==7){ looked=1; up_usb(); e.type=EV_NONE; continue; }
-    int ms=again?400:-1; if(again) again--; do gui_wait(&e,-1,ms); while(e.type==EV_MOVE); } }
+    g_title(&G,X0,14,PG[pg].n,T.text); cy=54; int r=PG[pg].f(); nfoc=fi; if(r){ e.type=EV_NONE; continue; } if(P.on) list(); present(&e); { static int hov; if(hov!=P.on){ struct req q={RQ_HOVER}; q.x=hov=P.on; gui_send(&q); } } if(!looked&&pg==7){ looked=1; up_usb(); e.type=EV_NONE; continue; }
+    int ms=again?400:-1; if(again) again--; do gui_wait(&e,-1,ms); while(e.type==EV_MOVE&&!P.on); } }

@@ -165,7 +165,7 @@ def fuzz(b, res, seed):
         if sent % 40 == 0: time.sleep(.01)
     r1 = v.run("echo alive", 20); b.ok("does not stop", r1 == "alive", f"{sent} packets"); v.run("busybox killall busybox; sleep 1"); time.sleep(1); online(v, 90); f1 = mem("sleep 21; free", 40); b.ok("memory does not shrink", f0 - f1 < 300, f"{f0}K -> {f1}K"); n = v.run("grep -c name /dev/netcon"); b.ok("learned names", n == "16", n); b.ok("nothing wrong on the console", "PANIC" not in v.out and "exception" not in v.out)
 NAME = {card: "card", rough: "rough", refuse: "refuse", dhcp: "dhcp", fuzz: "fuzz"}
-T = [(card, "e1000"), (card, "virtio-net-pci"), (rough, "drop"), (rough, "reorder and duplicate"), (rough, "everything"), (refuse,), (dhcp,), (fuzz, "1"), (fuzz, "2")]
+T = [(card, "e1000"), (card, "virtio-net-pci"), (card, "rtl8139"), (rough, "drop"), (rough, "reorder and duplicate"), (rough, "everything"), (refuse,), (dhcp,), (fuzz, "1"), (fuzz, "2")]
 if __name__ == "__main__":
     A = sys.argv[1:]
     with cf.ThreadPoolExecutor(3) as ex:

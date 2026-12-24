@@ -1,6 +1,7 @@
 // Desktop apps: term (terminal) / files (list of files) / settings
 #include "gui.h"
 #include "upd.h"
+int fps(int c,char**v);   // fps.c
 int network(void);   // traffic.c
 #include "../kernel/vt.h"
 // ---- term ----
@@ -66,4 +67,4 @@ static int files(int c,char**v){
     g_fill(&G,0,gh-FOOT,gw,FOOT,T.panel); g_fill(&G,0,gh-FOOT,gw,1,T.line); char t[160]; if(msg[0]) snprintf(t,160,"%s",msg); else snprintf(t,160,sel>=0?"%d items   1 selected":"%d items",en); g_text(&G,10,gh-20,t,-1,T.dim); present(&e);
     do gui_wait(&e,-1,-1); while(e.type==EV_MOVE||e.type==EV_FOCUS); } }
 int settings(int c,char**v); int updater(void);   // settings.c
-int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(c,v); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); eprintf("usage: term | files | settings | network\n"); return 1; }
+int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(c,v); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); if(!strcmp(n,"fps")) return fps(c,v); eprintf("usage: term | files | settings | network | fps\n"); return 1; }

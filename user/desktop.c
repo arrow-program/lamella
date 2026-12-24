@@ -4,8 +4,10 @@
 #define TH 32      // Title bar of a window
 #define BAR 40     // Taskbar at the bottom of the screen
 #define EDGE 5     // Width where an edge can be grabbed
-struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon; u32*px; u64 sz; char title[36]; struct rect old; };   // x,y,w,h include the frame. The contents are (w-2)x(h-TH-1) from (x+1, y+TH)
-static struct win*W[MAXWIN]; static int nw,sw,sh,inf,disp,srv,mx,my,menu,hot=-1,quit; static struct rect dm[32]; static int nd; static u32*scr; static int scrn; static i16*hill[4]; static u64 st_px,st_blit; static int clockm=-1;
+struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon,frame,hover; u32*px; u64 sz; char title[36]; struct rect old; };   // x,y,w,h include the frame. The contents are (w-2)x(h-TH-1) from (x+1, y+TH)
+static struct win*W[MAXWIN]; static int nw,sw,sh,inf,disp,srv,mx,my,menu,hot=-1,quit; static struct rect dm[32]; static int nd; static u32*scr; static int scrn; static i16*hill[4]; static u64 st_px,st_blit; static int clockm=-1; static int fps,frames,cost; static u64 due,since;   // fps: how often it was drawn in the last 0.5 seconds (per second) due: when it may draw next
+#define FW (g_meter?72:0)   // Width of the number shown
+static u64 us(void){ u64 t[2]; SC(228,1,t,0,0); return t[0]*1000000+t[1]/1000; }
 
 struct item { const char*s; int icon; }; enum { IH=34, MW=248, ST=48, CK=112, BW=32, GAP=8 };   // ST: width of the start button CK: width of the clock BW: width of a window button GAP: space between the menu and the edge
 static const struct item mstart[]={{"Terminal",I_TERM},{"Files",I_FILES},{"Settings",I_SET},{"Network",I_NET},{0},{"Back to console",I_CONSOLE},{"Restart",I_RESTART},{"Power off",I_POWER}},mdesk[]={{"Open Terminal",I_TERM},{"Open Files",I_FILES},{0},{"Display settings",I_SET}};
@@ -34,7 +36,7 @@ static void hills(void){ // Wallpaper of thin overlapping layers. Only the heigh
 static void wall(struct surf*s){
   for(int x=s->c.x;x<s->c.x+s->c.w;x++){ u32*p=s->px+(i64)(s->c.y-s->oy)*s->stride+x-s->ox; int y=s->c.y,e=y+s->c.h; for(int k=0;k<5&&y<e;k++){ int b=k<4?MIN(hill[k][x],e):e; for(;y<b;y++,p+=s->stride) *p=T.desk[k]; } } }
 static void fmt_time(char*b){ u64 t; SC(201,&t,0,0,0); t+=32400; int m=t/60%1440; snprintf(b,8,"%02d:%02d",m/60,m%60); clockm=m; }
-static int tabw(void){ int n=nw?nw:1; return MIN(168,(sw-ST-8-CK)/n); }
+static int tabw(void){ int n=nw?nw:1; return MIN(168,(sw-ST-8-CK-FW)/n); }
 static struct win*tab(int i){ // The taskbar is in the order of opening (order of pid)
   struct win*l=NULL; for(int k=0;k<=i;k++){ struct win*b=NULL; for(int j=0;j<nw;j++) if((!l||W[j]->pid>l->pid)&&(!b||W[j]->pid<b->pid)) b=W[j]; if(!b) return NULL; l=b; } return l; }
 static void date(char*b){ u64 t; SC(201,&t,0,0,0); i64 z=(t+32400)/86400+719468,era=z/146097,doe=z%146097,yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153; int d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9; snprintf(b,16,"%d/%02d/%02d",(int)(yoe+era*400+(m<=2)),m,d); }
@@ -42,7 +44,8 @@ static void bar(struct surf*s){
   int y=sh-BAR; g_fill(s,0,y,sw,BAR,T.bar); g_fill(s,0,y,sw,1,T.bar_line); if(menu==1) g_round(s,5,y+5,ST-9,BAR-9,R_BTN,T.bar_line);
   g_icon(s,12,y+8,3,I_LOGO);
   int w=tabw(); struct win*f=top(); for(int i=0;i<nw;i++){ struct win*t=tab(i); if(!t) break; int x=ST+4+i*w,a=t==f; if(a||!t->min) g_round(s,x,y+5,w-6,BAR-9,R_BTN,a?T.acc:T.tab); g_ink=a?T.on:0; g_icon(s,x+9,y+12,1,t->icon); g_ink=0; int n=g_fit(t->title,-1,w-44,NULL); if(n>0) g_text(s,x+32,y+11,t->title,n,a?T.on:t->min?T.dim:T.text); }
-  char b[24],h[8]; date(b); fmt_time(h); char*d=strchr(b,'/')+1; int x=sw-16-g_textw(h,-1); g_text(s,x,y+11,h,-1,T.text); g_text(s,x-10-g_textw(d,-1),y+11,d,-1,T.dim); }
+  char b[24],h[8]; date(b); fmt_time(h); char*d=strchr(b,'/')+1; int x=sw-16-g_textw(h,-1); g_text(s,x,y+11,h,-1,T.text); g_text(s,x-10-g_textw(d,-1),y+11,d,-1,T.dim);
+  if(g_meter){ char m[16]; snprintf(m,16,fps?"%d fps":"idle",fps); g_text(s,sw-CK-8-g_textw(m,-1),y+11,m,-1,fps?T.pri:T.dim); } }
 static void drawmenu(struct surf*s){ struct rect r=menur(); g_fill(s,r.x,r.y,r.w,r.h,T.panel); g_frame(s,r.x,r.y,r.w,r.h,T.btn_line); g_ring(s,r.x,r.y,r.w,r.h,R_WIN,T.btn_line); for(int i=0;i<NI;i++){ int y=r.y+4+i*IH; if(!items[i].s){ g_fill(s,r.x+14,y+IH/2,r.w-28,1,T.line); continue; } if(i==hot) g_round(s,r.x+5,y+1,r.w-10,IH-2,R_BTN,T.acc); g_ink=i==hot?T.on:0; g_icon(s,r.x+16,y+9,1,items[i].icon); g_ink=0; g_text(s,r.x+44,y+8,items[i].s,-1,i==hot?T.on:T.text); } }
 static void icons(struct surf*s){ struct rect c=s->c; for(int i=0;i<3;i++){ struct rect r=icr(i); if(!r_and(c,r,&s->c)) continue; if(i==isel) for(int y=s->c.y;y<s->c.y+s->c.h;y++) for(int x=s->c.x;x<s->c.x+s->c.w;x++){ u32*p=s->px+(i64)(y-s->oy)*s->stride+x-s->ox; *p=g_blend(*p,T.acc,96); } g_icon(s,r.x+22,r.y+8,2,dicon[i].icon); int n=strlen(dicon[i].s),x=r.x+(r.w-g_textw(dicon[i].s,n))/2; g_text(s,x+1,r.y+53,dicon[i].s,n,T.on); g_text(s,x,r.y+52,dicon[i].s,n,T.text); } s->c=c; }
 static void drawwin(struct surf*s,struct win*w){
@@ -64,12 +67,15 @@ static void visit(struct surf*s,struct rect r,int k){
     struct rect l,i; struct win*w=NULL; if(k==0){ if(!menu) continue; l=menur(); } else if(k==1) l=(struct rect){0,sh-BAR,sw,BAR}; else if(k<2+nw){ w=W[nw+1-k]; if(w->min) continue; l=wr(w); } else { s->c=r; wall(s); icons(s); return; }
     if(!r_and(r,l,&i)) continue; s->c=i; if(k==0) drawmenu(s); else if(k==1) bar(s); else drawwin(s,w); if(k==0||(w&&!w->max)) cutcorners(s,i,l,k);
     if(i.y>r.y) visit(s,(struct rect){r.x,r.y,r.w,i.y-r.y},k+1); if(i.y+i.h<r.y+r.h) visit(s,(struct rect){r.x,i.y+i.h,r.w,r.y+r.h-i.y-i.h},k+1); if(i.x>r.x) visit(s,(struct rect){r.x,i.y,i.x-r.x,i.h},k+1); if(i.x+i.w<r.x+r.w) visit(s,(struct rect){i.x+i.w,i.y,r.x+r.w-i.x-i.w,i.h},k+1); return; } }
-static void paint(void){
+static int paint(void){
+  static struct rect old; struct rect now=curr(); if(old.x!=now.x||old.y!=now.y||old.w!=now.w){ damage(old); damage(now); old=now; } if(!nd) return 0;   // For the pointer, only where it was drawn last and where it is now
+  struct win*f=top(); struct rect in={0}; if(f&&!menu){ in=(struct rect){f->x+1,f->y+TH,MIN(f->w-2,f->bw),MIN(f->h-TH-1,f->bh)}; if(!f->max) in.h=MIN(in.h,f->h-TH-R_WIN); in.h=MIN(in.h,sh-BAR-in.y); }   // Contents of the front window (without round corners and the menu)
   for(int d=0;d<nd;d++){ struct rect r=dm[d]; int step=MAX(1,scrn/r.w);
-    for(int y=r.y;y<r.y+r.h;y+=step){ struct rect b={r.x,y,r.w,MIN(step,r.y+r.h-y)},c; struct surf s={scr,b.w,b.x,b.y,b}; visit(&s,b,0);
+    for(int y=r.y;y<r.y+r.h;y+=step){ struct rect b={r.x,y,r.w,MIN(step,r.y+r.h-y)},c; int more=y+step<r.y+r.h; if(b.x>=in.x&&b.y>=in.y&&b.x+b.w<=in.x+in.w&&b.y+b.h<=in.y+in.h&&!r_and(b,now,NULL)){ struct { u64 buf; int st,x,y,w,h,more; } q={(u64)(f->px+(i64)(b.y-in.y)*f->bw+b.x-in.x),f->bw,b.x,b.y,b.w,b.h,more}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; continue; }   // If nothing overlaps, copy the picture of the app as it is
+      struct surf s={scr,b.w,b.x,b.y,b}; visit(&s,b,0);
       if(r_and(b,curr(),&c)) for(int yy=c.y;yy<c.y+c.h;yy++) for(int xx=c.x;xx<c.x+c.w;xx++){ int m=0x8000>>((xx-mx)>>g_big),l=(yy-my)>>g_big; u32*p=scr+(i64)(yy-b.y)*b.w+xx-b.x; if(cur[l]&m) *p=0x0a1216; else if(curf[l]&m) *p=0xffffff; }
-      struct { u64 buf; int st,x,y,w,h,pad; } q={(u64)scr,b.w,b.x,b.y,b.w,b.h,0}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; } }
-  nd=0; }
+      struct { u64 buf; int st,x,y,w,h,pad; } q={(u64)scr,b.w,b.x,b.y,b.w,b.h,more}; ioctl(disp,0x4c02,&q); st_px+=(u64)b.w*b.h; st_blit++; } }
+  nd=0; return 1; }
 
 // ---- Actions on windows ----
 static void send(struct win*w,struct uev e){ write(w->fd,&e,sizeof e); }
@@ -96,10 +102,12 @@ static void request(struct req*r){
   if(r->type==RQ_OPEN&&!w&&nw<MAXWIN){
     char p[64]; snprintf(p,64,GDIR"/%d.ev",r->pid); i64 f=open(p,O_WR|04000|O_CLOEXEC,0); unlink(p); if(f<0) return; u64 sz; u32*m=map(r,&sz); if(!m){ close(f); return; } static int n; w=malloc(sizeof*w); memset(w,0,sizeof*w); w->pid=r->pid; w->fd=f; w->px=m; w->sz=sz; w->bw=r->w; w->bh=r->h; strcpy(w->title,r->text); w->icon=r->x;
     w->w=MIN(r->w+2,sw); w->h=MIN(r->h+TH+1,sh-BAR); w->x=MIN(100+n%6*30,sw-w->w); w->y=MIN(16+n%6*30,sh-BAR-w->h); n++; struct win*o=top(); W[nw++]=w; damage(wr(w)); if(o) damage(wr(o)); damage(barr()); send(w,(struct uev){EV_FOCUS}); if(w->w!=r->w+2||w->h!=r->h+TH+1) ask(w); return; }
-  if(r->type==RQ_STAT){ char b[80]; int k=snprintf(b,80,"%llu %llu %d\n",st_px,st_blit,nw); i64 f=open(GDIR"/stat",O_WR|O_CREAT|O_TRUNC,0600); write(f,b,k); close(f); return; }
+  if(r->type==RQ_STAT){ char b[80]; int k=snprintf(b,80,"%llu %llu %d\nframes %d cost %d us limit %d\n",st_px,st_blit,nw,frames,cost,g_fps); i64 f=open(GDIR"/stat",O_WR|O_CREAT|O_TRUNC,0600); write(f,b,k); close(f); return; }
   if(r->type==RQ_THEME){ g_init(); damage((struct rect){0,0,sw,sh}); for(int i=0;i<nw;i++) send(W[i],(struct uev){EV_THEME}); return; }
   if(r->type==RQ_REDRAW){ damage((struct rect){0,0,sw,sh}); return; }
   if(!w) return;
+  if(r->type==RQ_FRAME) w->frame=1;
+  if(r->type==RQ_HOVER) w->hover=r->x;
   if(r->type==RQ_BUF){ u64 sz; u32*m=map(r,&sz); if(!m) return; SC(11,w->px,w->sz,0,0); w->px=m; w->sz=sz; w->bw=r->w; w->bh=r->h; if(!w->min) damage((struct rect){w->x+1,w->y+TH,w->w-2,w->h-TH-1}); }
   if(r->type==RQ_DAMAGE&&!w->min){ struct rect d,in={w->x+1,w->y+TH,w->w-2,w->h-TH-1}; if(r_and((struct rect){in.x+r->x,in.y+r->y,r->w,r->h},in,&d)) damage(d); }
   if(r->type==RQ_TITLE){ strcpy(w->title,r->text); damage((struct rect){w->x,w->y,w->w,TH}); damage(barr()); } }
@@ -122,7 +130,7 @@ static void press(int code,int mods){
   grab=w; gm=2; fwd(w,EV_DOWN,code,mods); }
 static void moved(void){
   if(menu){ int h=item(); if(h!=hot){ struct rect r=menur(); int o=hot; hot=h; if(o>=0) damage((struct rect){r.x,r.y+4+o*IH,r.w,IH}); if(h>=0) damage((struct rect){r.x,r.y+4+h*IH,r.w,IH}); } }
-  if(!grab){ struct win*w=my<sh-BAR?at(mx,my):NULL; int b=btn_at(w); if(!b) w=NULL; if(w!=hw||b!=hb){ if(hw) damage((struct rect){hw->x+hw->w-140,hw->y,140,TH}); hw=w; hb=b; if(w) damage((struct rect){w->x+w->w-140,w->y,140,TH}); } return; }
+  if(!grab){ struct win*w=my<sh-BAR?at(mx,my):NULL; if(w&&w->hover&&!menu) fwd(w,EV_MOVE,0,0); int b=btn_at(w); if(!b) w=NULL; if(w!=hw||b!=hb){ if(hw) damage((struct rect){hw->x+hw->w-140,hw->y,140,TH}); hw=w; hb=b; if(w) damage((struct rect){w->x+w->w-140,w->y,140,TH}); } return; }
   if(gm==1&&grab->max){ if(mx-gx<6&&gx-mx<6&&my-gy<6) return; struct rect o=grab->old; o.x=mx-o.w/2; o.y=MAX(0,my-TH/2); grab->old=o; setmax(grab,0); gr=o; gx=mx; gy=my; return; }   // Dragging a maximized window returns it to its size and takes it along
   int dx=mx-gx,dy=my-gy; struct rect r=gr; if(gm==2){ fwd(grab,EV_MOVE,0,0); return; }
   if(gm==1){ r.x+=dx; r.y=MAX(0,MIN(r.y+dy,sh-BAR-TH)); r.x=MAX(40-r.w,MIN(r.x,sw-40)); } else { if(gm&8) r.w=MAX(180,r.w+dx); if(gm&32) r.h=MAX(90,r.h+dy); if(gm&4){ int n=MAX(180,r.w-dx); r.x+=r.w-n; r.w=n; } if(gm&16){ int n=MAX(90,r.h-dy); r.y+=r.h-n; r.h=n; } }
@@ -143,18 +151,21 @@ int main(int c,char**v){
     unlink(GDIR"/stat"); write(f,&r,sizeof r); for(int i=0;i<100;i++){ u64 t[2]={0,10000000}; SC(35,t,0,0,0); i64 g=open(GDIR"/stat",0,0); if(g>=0){ char b[80]; i64 k=read(g,b,80); if(k>0){ outn(b,k); return 0; } close(g); } } return 1; }
   disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; char last[16]; const char*want=c>1?v[1]:NULL;   // Size: as given, the current screen, the window, the last one, 800x600, in this order
   if(!want&&ioctl(disp,0x4c01,sz)<0&&write(disp,"auto",4)<0&&((sizes(last,0),!last[0])||write(disp,last,strlen(last))<0)) want="800x600";
-  if(want&&write(disp,want,strlen(want))<0){ eprintf("desktop: this display cannot show graphics (%s)\nUse a VGA, bochs-display, virtio-gpu or VirtualBox display.\n",want); return 1; } if(ioctl(disp,0x4c01,sz)<0) return 1;
+  if(want&&write(disp,want,strlen(want))<0){ eprintf("desktop: this display cannot show graphics (%s)\nUse a VGA, cirrus-vga, bochs-display, virtio-gpu or VirtualBox display.\n",want); return 1; } if(ioctl(disp,0x4c01,sz)<0) return 1;
   inf=open("/dev/input",04000|O_CLOEXEC,0); if(inf<0){ eprintf("desktop: already running\n"); return 1; }
   say("step 2 P4 Fonts"); g_init(); say("step 2 P5 Server"); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; say("step 2 P6 Wallpaper"); { char b[32]; snprintf(b,32,"note %dx%d",sz[0],sz[1]); say(b); } setsize(sz[0],sz[1]); say("step 2 P7 Icons"); { struct surf s={scr,24,0,0,{0,0,24,24}}; g_icon(&s,0,0,3,I_FILES); } { char*a[]={"update","--notify",NULL}; run(a); }   // Also look at a USB stick that was already plugged in
   { char b[32]={0}; i64 f=open("/etc/start",0,0); if(f>=0) read(f,b,31); if(!strncmp(b,"desktop",7)&&strstr(b,"hold")) say("wait 3000"); }
   int newsz=0; while(!quit){
-    paint(); struct pollfd p[MAXWIN+2]={{inf,1,0},{srv,1,0}}; int n=2; for(int i=0;i<nw;i++) p[n++]=(struct pollfd){W[i]->fd,0,0}; u64 t; SC(201,&t,0,0,0); SC(7,p,n,(60-t%60)*1000+50,0); int st; while(waitpid(-1,&st,1)>0);
-    struct iev q[32]; i64 r; int ox=mx,oy=my; struct rect oc=curr();
+    // Draw at most g_fps times a second. Where drawing is slow, rest for half of that time and leave it to the apps
+    u64 t0=us(),per=1000000/g_fps,b=t0-due<per?due+per:t0+per; if(paint()){ cost=us()-t0; due=MAX(b,t0+(u64)cost*3/2); frames++; } for(int i=0;i<nw;i++) if(W[i]->frame&&!W[i]->min){ W[i]->frame=0; send(W[i],(struct uev){EV_FRAME}); due=MAX(due,b); }   // b: counted from the last planned time, so waking up a little late does not lower the rate
+    int rest=60000; if(g_meter){ static int f0; u64 d=t0-since; if(d>=500000){ int k=(int)((u64)(frames-f0)*1000000/d); if(k<3) k=0; since=t0; f0=frames; if(k!=fps){ fps=k; damage((struct rect){sw-CK-FW,sh-BAR,FW,BAR}); f0++; continue; } } rest=fps?500:frames!=f0?500:60000; }
+    struct pollfd p[MAXWIN+2]={{inf,1,0},{srv,1,0}}; int n=2; for(int i=0;i<nw;i++) p[n++]=(struct pollfd){W[i]->fd,0,0}; u64 t; SC(201,&t,0,0,0); SC(7,p,n,MIN(rest,(int)(60-t%60)*1000+50),0); t0=us(); if(t0<due&&due-t0<1000000){ u64 z[2]={due/1000000,due%1000000*1000}; SC(230,1,1,z,0); }   // Wait until it is time to draw, then read everything at once. Positions in between are not drawn
+    int st; while(waitpid(-1,&st,1)>0);
+    struct iev q[32]; i64 r;
     while((r=read(inf,q,sizeof q))>0) for(int i=0;i<r/(int)sizeof*q;i++){ struct iev*e=&q[i];
       if(e->type==IE_MOVE){ mx=e->x; my=e->y; moved(); } else if(e->type==IE_BTN){ if(e->btn&e->code){ if(!grab) press(e->code,e->mods); } else if(grab&&!(e->btn&7)){ struct win*g=grab; if(gm==2) fwd(g,EV_UP,e->code,e->mods); if(gm==1&&(mx!=gx||my!=gy)){ if(mx<=0) setmax(g,2); else if(mx>=sw-1) setmax(g,3); else if(my<=0) setmax(g,1); } grab=NULL; moved(); } }
       else if(e->type==IE_WHEEL){ struct win*w=at(mx,my); if(w) fwd(w,EV_WHEEL,e->x,e->mods); } else if(e->type==IE_KEY) key(e->code,e->mods); else if(e->type==IE_SIZE){ setsize(e->x,e->y); snprintf(last,16,"%dx%d\n",e->x,e->y); newsz=1; } }
     if(newsz){ newsz=0; sizes(last,1); }
-    if(ox!=mx||oy!=my){ damage(oc); damage(curr()); }
     struct req rq[16]; while((r=read(srv,rq,sizeof rq))>0) for(int i=0;i<r/(int)sizeof*rq;i++) request(&rq[i]);
     for(int i=2;i<n;i++) if(p[i].re&8) for(int k=0;k<nw;k++) if(W[k]->fd==p[i].fd){ if(grab==W[k]) grab=NULL; drop(W[k]); break; }
     SC(201,&t,0,0,0); if((int)((t+32400)/60%1440)!=clockm) damage((struct rect){sw-CK,sh-BAR,CK,BAR}); }

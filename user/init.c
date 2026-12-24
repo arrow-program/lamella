@@ -1,6 +1,6 @@
 // The first process. Runs /etc/rc if it is there and opens what was chosen (/etc/start: desktop or shell). Starts the shell again whenever it ends
 #include "ulib.h"
-static char*env[]={"PATH=/bin:/linux","HOME=/home","TERM=linux","USER=root","PS1=","SHELL=/bin/sh",NULL};
+static char*env[]={"PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/linux","LANG=C.UTF-8","HOME=/home","TERM=linux","USER=root","PS1=","SHELL=/bin/sh",NULL};
 static void say(const char*s){ i64 f=open("/dev/bootlog",O_WR,0); if(f<0) return; write(f,s,strlen(s)); close(f); }   // Steps of the start screen
 static int has(const char*f,const char*w){ char b[256]={0}; i64 h=open(f,0,0); if(h<0) return 0; read(h,b,255); close(h); return strstr(b,w)!=NULL; }
 static i64 run(const char*p,char**a){ i64 k=fork(); if(!k){ SC(112,0,0,0,0); int pg=getpid(); ioctl(0,0x540e,0); ioctl(0,0x5410,&pg); execve(p,a,env); exit(127); } return k; }

@@ -1,2 +1,3 @@
 # Script that runs at the start
+test -f /etc/keymap && cat /etc/keymap > /dev/keymap
 cat /etc/motd

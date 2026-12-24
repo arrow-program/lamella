@@ -27,13 +27,17 @@ static void cmd(u8 c){ w8(2,0); outb(0x64,c); } static int rd(void){ return w8(1
 static int aux(u8 c){ cmd(0xd4); w8(2,0); outb(0x60,c); for(int i=0;i<8;i++){ int s=w8(1,1)?inb(0x64):-1; if(s<0) return -1; int b=inb(0x60); if(s&0x20) return b; } return -1; }
 static void ps2_start(void){
   static int done; if(done||inb(0x64)==0xff) return; done=1; cmd(0xad); while(inb(0x64)&1) inb(0x60); cmd(0xa8); cmd(0x20); int c=rd(); if(c>=0){ cmd(0x60); w8(2,0); outb(0x60,(c|3)&~0x30); }
-  if(aux(0xf6)==0xfa){ static const u8 k[]={0xf3,200,0xf3,100,0xf3,80}; for(int i=0;i<6;i++) aux(k[i]); aux(0xf2); if(rd()==3) psz=4; aux(0xf3); aux(60); aux(0xf4); }   // Changing the rate in a fixed order turns the wheel on
+  if(aux(0xf6)==0xfa){ static const u8 k[]={0xf3,200,0xf3,100,0xf3,80}; for(int i=0;i<6;i++) aux(k[i]); aux(0xf2); if(rd()==3) psz=4; aux(0xf3); aux(200); aux(0xf4); }   // Changing the rate in a fixed order turns the wheel on
   cmd(0xae); outb(0xa1,inb(0xa1)&~0x10); }
 void mouse_byte(u8 b){
   if(!in_open) return; if(!pn&&!(b&8)) return; pk[pn++]=b; if(pn<psz) return; pn=0; if(absm==VMMOUSE){ vmm_drain(); return; }
   if(absm==REL&&!(pk[0]&0xc0)){ int dx=pk[1]-(pk[0]&0x10?256:0),dy=pk[2]-(pk[0]&0x20?256:0); if(dx||dy) move(mx+dx,my-dy); } else if(absm==VBOX) in_tick(1);
   buttons(pk[0]&7); if(psz==4){ int z=(i8)(pk[3]<<4)>>4; if(z) in_push(IE_WHEEL,0,z,0); } }
-void in_tick(int force){ u32 x,y; if(in_open&&absm==VBOX&&vbox_mouse(&x,&y,force)) moveabs(x,y); }
+// The position in VirtualBox is known only when asked. Ask every 2ms, but only while the mouse is moving (0.2 seconds from the last move)
+u64 in_poll; void in_tick(int force){ static u64 till; u32 x,y; if(!in_open||absm!=VBOX){ in_poll=0; return; } u64 n=now_ns(); if(vbox_mouse(&x,&y,force)) moveabs(x,y),till=n+200000000; in_poll=n<till?n+2000000:0; }
+
+// USB mouse (moves by x,y) and tablet (abs: 0..32767 across the screen). z: wheel, away from you is positive
+void in_mouse(int abs,int b,int x,int y,int z){ if(!in_open) return; if(abs) moveabs(x*2,y*2); else if(x||y) move(mx+x,my+y); buttons(b&7); if(z) in_push(IE_WHEEL,0,-z,0); }
 
 int in_start(void){
   fs_good();

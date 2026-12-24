@@ -19,7 +19,7 @@ struct req { char magic[8]; u32 tries,want; };      // want: 1=keep only /home 2
 enum { S_OK, S_LIVE, S_NONE, S_SAFE, S_BAD, S_FULL, S_WAIT, S_NEWER };
 static const char*const sname[]={"ok","live","none","safe","damaged","full","wait","newer"};
 struct plist { struct run*v; u32 n,c,sum; };
-static struct { int on,state,chg,busy,good,tries,oldhalf; u32 start,total,free,nd,md,hint,ra,rn,osecs,nmx,sys,mb,serial,mser; u64 gen,ogen,since,olen; u8*map,*fresh,*bb; struct run mx[NMX]; struct plist pend[2]; struct inode*list; int fail; } F;
+static struct { int on,state,chg,busy,good,tries,oldhalf; u32 start,total,free,nd,md,hint,ra,rn,osecs,nmx,sys,pkg,mb,serial,mser; u64 gen,ogen,since,olen; u8*map,*fresh,*bb; struct run mx[NMX]; struct plist pend[2]; struct inode*list; int fail; } F;
 #define LBA(b) (F.start+(b)*8)
 
 // ---- Free blocks ----
@@ -147,13 +147,14 @@ static void mput(struct ms*m,const void*d,u64 n){ m->len+=n; if(m->count) return
 static void mrec(struct ms*m,int type,const char*name,int mode,struct inode*i){ struct rec r={type,name?strlen(name):0,mode,0,0,0,0,0}; if(i){ r.size=i->size; r.mtime=i->mtime; if(type==R_REG) r.nx=i->nx; if((type==R_REG||type==R_HARD)&&i->nlink>1) r.id=i->num; } mput(m,&r,sizeof r); if(name) mput(m,name,r.nlen); }
 static int saved(struct inode*i){ return !i->vol&&!i->proc&&(i->type==T_DIR||i->type==T_REG||i->type==T_LNK||i->type==T_FIFO); }
 // Mark the folders that hold changes. System contents that are not in their own place become ours. cb, if given, is told about every change
+static int pkg_top(const char*n){ static const char*const t[]={"usr","var","lib","lib64","sbin","run"}; for(int k=0;k<6;k++) if(!strcmp(n,t[k])) return 1; return 0; }   // Where apt puts things. Counted apart from changed system files
 static int mark(void(*cb)(struct inode*d,const char*n,int how,void*),void*arg){
-  u32 ser=F.mser=++F.serial; int r=0,was=F.busy; F.busy=1; F.sys=0; root->ins=1; root->hom=0; for(struct gone*g=root->gone;g;g=g->next){ F.sys++; if(cb) cb(root,g->name,'-',arg); }
+  u32 ser=F.mser=++F.serial; int r=0,was=F.busy; F.busy=1; F.sys=F.pkg=0; root->ins=1; root->hom=root->pkg=0; for(struct gone*g=root->gone;g;g=g->next){ F.sys++; if(cb) cb(root,g->name,'-',arg); }
   WALK(root,d,e,i) if(!saved(i)) continue;
-    int s=d->ins&&e->sys,hom=d==root?!strcmp(e->name,"home"):d->hom,ch=!s||i->attr;
+    int s=d->ins&&e->sys,hom=d==root?!strcmp(e->name,"home"):d->hom,pk=d==root?pkg_top(e->name):d->pkg,ch=!s||i->attr;
     if(i->type==T_REG){ if(i->base&&F.on&&(!s||i->mod||i->nlink>1)&&own(i)) r=-ENOSPC; if(!i->base) ch=1; }
-    if(i->type==T_DIR){ i->ins=s; i->hom=hom; if(s){ if(i->gone) ch=1; for(struct gone*g=i->gone;g&&!hom;g=g->next){ F.sys++; if(cb) cb(i,g->name,'-',arg); } } }
-    if(ch){ for(struct inode*x=d;x->chgs!=ser;x=x->parent){ x->chgs=ser; if(x==root) break; } if(i->type==T_DIR) i->chgs=ser; if(!hom&&!(i->type==T_DIR&&s&&!i->attr)){ F.sys++; if(cb) cb(d,e->name,s?'*':'+',arg); } }
+    if(i->type==T_DIR){ i->ins=s; i->hom=hom; i->pkg=pk; if(s){ if(i->gone) ch=1; for(struct gone*g=i->gone;g&&!hom;g=g->next){ F.sys++; F.pkg+=pk; if(cb&&!pk) cb(i,g->name,'-',arg); } } }
+    if(ch){ for(struct inode*x=d;x->chgs!=ser;x=x->parent){ x->chgs=ser; if(x==root) break; } if(i->type==T_DIR) i->chgs=ser; if(!hom&&!(i->type==T_DIR&&s&&!i->attr)){ F.sys++; F.pkg+=pk; if(cb&&!pk) cb(d,e->name,s?'*':'+',arg); } }
     if(i->type==T_DIR) DOWN(d,i); }
   F.busy=was; return r; }
 static void save_tree(struct ms*m){
@@ -254,7 +255,7 @@ static void req_put(u32 tries,u32 want){ memset(F.bb,0,512); struct req*q=(void*
 void fs_req_safe(void){ if(F.bb) req_put(0,2); }
 int fs_boot_disk(void){   // Can the slot we booted from be read over IDE. If so, system files need not stay in memory
   F.bb=kmalloc(CHUNK); if(!F.bb) panic("memory too small"); if(BOOT->flags&BF_LIVE){ F.state=S_LIVE; return 0; }
-  if(hda_find()||disk_rw(BOOT->slot_lba[BOOT->slot],F.bb,1,0)||memcmp(F.bb,BOOTHDR,512)){ kprintf("disk: no IDE disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }
+  if(hda_match(BOOT->slot_lba[BOOT->slot],BOOTHDR,F.bb)){ kprintf("disk: no IDE disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }
 void fs_mount(void){
   if(F.state) return; struct sup*s=kmalloc(8192); struct req q; if(!s) panic("memory too small"); int ok[2],c=-1; if(disk_rw(SUP,s,16,0)||disk_rw(REQ,F.bb,1,0)) goto bad; memcpy(&q,F.bb,sizeof q); if(memcmp(q.magic,"LAMREQ1",8)) q.tries=q.want=0;
   for(int k=0;k<2;k++) ok[k]=sup_ok(&s[k])&&s[k].start+s[k].total*8ULL<=hda_secs; if(ok[0]||ok[1]){ c=ok[1]&&(!ok[0]||s[1].gen>s[0].gen); if(s[c].ver!=1){ F.state=S_NEWER; goto msg; } if(!intact(&s[c])){ kprintf("disk: the newest save is damaged, going back one\n"); ok[c]=0; c^=1; if(!ok[c]||!intact(&s[c])) goto bad; } }
@@ -274,8 +275,8 @@ msg: if(F.state==S_SAFE) kprintf("\n\x1b[1;33mSafe start:\x1b[0m your changes to
 void fs_confirm(void){ if(F.state==S_WAIT) begin(); }
 int fs_sync(void){ if(F.state==S_FULL) begin(); return fs_commit(); }
 void fs_good(void){ if(F.good) return; F.good=1; if(F.tries) req_put(F.tries=0,0); }   // Got as far as waiting for input = the start is complete
-u64 fs_free(u64*total){ if(!F.on) return 0; *total=F.total; u32 u=F.nd+reserve(); return F.free>u?F.free-u:0; }
-int fs_info(char*b,int n){ u64 t=0,f=fs_free(&t); if(F.on) mark(NULL,NULL); return ksnprintf(b,n,"state %s\ntotal %lu\nfree %lu\nchanged %u\nunsaved %d\nsaves %lu\nkept %u\n",sname[F.state],t*4,f*4,F.sys,F.chg,F.gen,F.rn*4); }
+u64 fs_free(u64*total){ if(!F.on) return 0; *total=F.total; u32 u=F.nd+reserve(),p=F.pend[0].sum+F.pend[1].sum,k=2*F.mb+2,f=F.free+(p>k?p-k:0); return f>u?f-u:0; }   // p: deleted, but still used by the previous save. room() frees it when space runs low
+int fs_info(char*b,int n){ u64 t=0,f=fs_free(&t); if(F.on) mark(NULL,NULL); return ksnprintf(b,n,"state %s\ntotal %lu\nfree %lu\nchanged %u\nunsaved %d\nsaves %lu\nkept %u\npackages %u\n",sname[F.state],t*4,f*4,F.sys-F.pkg,F.chg,F.gen,F.rn*4,F.pkg); }
 struct chg { char*b; int n,max; }; static void add_chg(struct inode*d,const char*nm,int how,void*a){ struct chg*c=a; if(c->n>c->max-1400) return; c->b[c->n]=how; c->b[c->n+1]=' '; int l=inode_path(d,c->b+c->n+2,1000); if(l<0) return; int k=c->n+2+l-1; if(k>c->n+3) c->b[k++]='/'; strcpy(c->b+k,nm); k+=strlen(nm); c->b[k++]='\n'; c->n=k; }
 int fs_changes(char*b,int max){ struct chg c={b,0,max}; mark(add_chg,&c); return c.n; }
 int fs_cmd(const char*s){

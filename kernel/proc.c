@@ -1,6 +1,6 @@
 // Processes: scheduler / fork, clone / exec (ELF, #!, MZ) / wait / signals
 #include "k.h"
-struct task *current,*tasks; u64 ticks; int poll_chan; static int next_pid=1; static struct task *reap,*init_task;
+struct task *current,*tasks; u64 ticks; int poll_chan,resched; static int next_pid=1; static struct task *reap,*init_task;
 static u64 percpu[2]; static struct task boot_task;
 void switch_stack(u64*,u64); void ret_from_fork(void); void syscall_entry(void);
 void sched_init(void){
@@ -10,13 +10,14 @@ void sched_init(void){
 struct task *find_task(int pid){ for(struct task*t=tasks;t;t=t->next) if(t->pid==pid) return t; return NULL; }
 static void task_free(struct task*t){ for(struct task**p=&tasks;*p;p=&(*p)->next) if(*p==t){ *p=t->next; break; } free_pages(V2P(t->kstack)); kfree(t); }
 void finish_switch(void){ if(reap&&reap!=current){ struct task*t=reap; reap=NULL; task_free(t); } }
-void schedule(void){
-  struct task*p=current,*n;
+// Run what was just woken (hot) first. After using a whole tick it is normal again, and at every tick (sched_fair) all are treated the same, so nothing else ever stops
+static struct task*pick(struct task*p,int hot){ for(struct task*t=p->next?p->next:tasks,*s=t;t;){ if(t->state==RUN&&(!hot||t->hot)) return t; t=t->next?t->next:tasks; if(t==s) break; } return NULL; }
+static void sched(int hot){
+  struct task*p=current,*n; resched=0;
   for(;;){
-    n=NULL;
-    for(struct task*t=p->next?p->next:tasks,*s=t;t;){ if(t->state==RUN){ n=t; break; } t=t->next?t->next:tasks; if(t==s) break; }
+    n=hot?pick(p,1):NULL; if(!n) n=pick(p,0);
     if(n) break;
-    fs_tick(1); __asm__ volatile("sti; hlt; cli");
+    fs_tick(1); __asm__ volatile("sti; hlt; cli"); resched=0; hot=1;
   }
   if(n==p) return;
   __asm__ volatile("fxsave (%0)"::"r"(FPU(p)):"memory"); __asm__ volatile("fxrstor (%0)"::"r"(FPU(n)));
@@ -24,15 +25,20 @@ void schedule(void){
   wrmsr(MSR_FS,n->fs); wrmsr(MSR_GS,n->gs); percpu[0]=n->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
   switch_stack(&p->rsp,n->rsp); finish_switch();
 }
-int sleep_on(void*c,u64 dl){
+void schedule(void){ sched(1); }
+void sched_fair(void){ current->hot=0; sched(0); }
+static void up(struct task*t){ t->state=RUN; t->chan=NULL; t->hot=1; resched=1; }
+static int nap(void*c,u64 dl,u64 ns){
   if(sig_pending()) return -EINTR;
-  struct task*t=current; t->chan=c; t->wake=dl; t->timedout=0; t->state=SLEEP; schedule(); t->chan=NULL; t->wake=0;
+  struct task*t=current; t->chan=c; t->wake=dl; t->wns=ns; t->timedout=0; t->state=SLEEP; if(ns) timer_arm(); schedule(); t->chan=NULL; t->wake=t->wns=0;
   if(t->timedout) return -ETIMEDOUT;
   return sig_pending()?-EINTR:0;
 }
-int wakeup_n(void*c,int n){ int k=0; for(struct task*t=tasks;t&&k<n;t=t->next) if(t->state==SLEEP&&t->chan==c){ t->state=RUN; t->chan=NULL; k++; } return k; }
+int sleep_on(void*c,u64 dl){ return nap(c,dl,0); }        // dl: time in ticks (10ms each)
+int sleep_ns(void*c,u64 ns){ return nap(c,0,ns); }        // ns: time of now_ns. Short waits wake up exactly
+int wakeup_n(void*c,int n){ int k=0; for(struct task*t=tasks;t&&k<n;t=t->next) if(t->state==SLEEP&&t->chan==c){ up(t); k++; } return k; }
 void wakeup(void*c){ wakeup_n(c,1<<30); }
-void poll_wake(void){ wakeup(&poll_chan); }
+void poll_wake(void){ poll_gen++; wakeup(&poll_chan); }
 
 // ---- Signals ----
 static int dfl_ignore(int s){ return s==SIGCHLD||s==SIGURG||s==SIGWINCH||s==SIGCONT; }
@@ -42,7 +48,7 @@ void send_sig(struct task*t,int s){
   if(!s||t->state==ZOMBIE) return;
   if(s==SIGCONT||s==SIGKILL){ for(struct task*q=tasks;q;q=q->next) if(q->tgid==t->tgid&&q->state==STOPPED){ q->state=RUN; q->stopsig=0; } }
   u64 h=t->sig->a[s].handler; if(s!=SIGKILL&&s!=SIGSTOP){ if((h==1||(h==0&&dfl_ignore(s)))&&!(t->blocked&SIGBIT(s))) return; if(t==init_task&&h==0) return; }
-  t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))){ t->state=RUN; t->chan=NULL; }
+  t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))) up(t);
 }
 static void send_proc(struct task*l,int s){ // To a thread of the group that can take it
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE&&!(t->blocked&SIGBIT(s))){ send_sig(t,s); return; }
@@ -195,6 +201,7 @@ again:
   if(h.id[0]=='#'&&h.id[1]=='!'){
     char l[256]={0},*p=l+2,*x,*arg=NULL; if(++depth>4){ e=-ELOOP; goto fail; } inode_read(i,l,0,255); while(*p==' ') p++; x=p; while(*p&&*p!='\n'&&*p!=' ') p++;
     if(*p==' '){ *p++=0; while(*p==' ') p++; if(*p&&*p!='\n') arg=p; while(*p&&*p!='\n') p++; } *p=0;
+    if(!strcmp(x,"/bin/sh")&&!strncmp(path,"/usr/",5)){ struct inode*d; if(!namei(root,"/usr/bin/dash",1,&d)){ iput(d); x="/usr/bin/dash"; } }   // Scripts of Debian are written for the original sh
     arg_shift(&a); if((e=arg_prepend(&a,path))||(arg&&(e=arg_prepend(&a,arg)))||(e=arg_prepend(&a,x))) goto fail; strcpy(path,x); iput(i); i=NULL; goto again;
   }
   if(mz){           // Windows programs are passed to the compatibility layer
@@ -206,7 +213,7 @@ again:
   m->brk0=m->brk=end; u64 top=UTOP-0x1000; i64 q=mm_map(m,top-0x800000,0x800000,PROT_R|PROT_W,MAP_PRIVATE|MAP_FIXED,NULL,0,0); if(q<0){ e=q; goto fail; }
   // No way back from here: stop the other threads and move to a new address space
   for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==current->tgid&&t->state!=ZOMBIE){ t->killed=1; t->state=RUN; t->chan=NULL; }
-  while(current->leader==current&&current->live>1){ current->state=RUN; schedule(); }
+  while(current->leader==current&&current->live>1){ current->state=RUN; sched_fair(); }
   struct mm*old=current->mm; current->mm=m; mm_switch(m); if(old) mm_put(old); m=NULL; vfork_done(current); current->clear_tid=0;
   u64 sp=top-a.n; sp&=~15ULL; u64 str=sp; e=copy_to_user(str,a.b,a.n); u64 rn[2]={rdtsc()*0x9E3779B97F4A7C15ULL,rdtsc()^0x5DEECE66DULL}; sp-=16; u64 rp=sp; e|=copy_to_user(rp,rn,16); sp-=512; e|=copy_to_user(sp,path,strlen(path)+1); u64 fn=sp; sp-=16; u64 plat=sp; e|=copy_to_user(plat,"x86_64",7);
   u64 av[]={3,phva,4,56,5,h.phnum,6,4096,7,ibase,8,0,9,entry,11,0,12,0,13,0,14,0,16,0x078bfbff,17,100,23,0,25,rp,31,fn,15,plat,0,0};

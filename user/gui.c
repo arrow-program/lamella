@@ -57,6 +57,7 @@ int gui_open(const char*title,int w,int h,int icon){
   struct req r={RQ_OPEN}; r.x=icon; r.w=w; r.h=h; snprintf(r.text,36,"%s",title); gui_send(&r); return 0; }
 void gui_title(const char*t){ struct req r={RQ_TITLE}; snprintf(r.text,36,"%s",t); gui_send(&r); }
 void gui_damage(int x,int y,int w,int h){ struct rect o; if(!r_and((struct rect){x,y,w,h},(struct rect){0,0,gw,gh},&o)) return; struct req r={RQ_DAMAGE,0,0,o.x,o.y,o.w,o.h}; gui_send(&r); }
+void gui_frame(void){ struct req r={RQ_FRAME}; gui_send(&r); }
 // Takes out the next event. Of waiting moves and size changes, returns only the last one
 int gui_wait(struct uev*e,int fd,int ms){
   static struct uev q[64]; static int n,i;

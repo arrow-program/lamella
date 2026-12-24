@@ -1,6 +1,7 @@
 """Builds Lamella. Needs Python 3 and MinGW-w64 gcc (C:/msys64/mingw64).
   python build.py          -> build/lamella.img   (keeps saved files, --clean starts fresh)
   python build.py --iso    -> also build/lamella-<version>.iso (start from a CD / USB stick to install)
+  python build.py --disk=4096        make the disk 4096MB (only takes up what is really used, for installing things with apt)
   python build.py --test   -> build/test.img     (also puts in the test programs from extra/)
 """
 import hashlib, io, os, struct, subprocess, sys, tarfile, pathlib, shutil, time
@@ -85,7 +86,7 @@ def symbols(pe):
 
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
         o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
     (B / "ksyms.bin").write_bytes(struct.pack("<I", 0)); (B / "ksyms.S").write_text('.section .rdata,"dr"\n.balign 8\n.globl ksyms\nksyms: .incbin "build/ksyms.bin"\n'); objs.append(B / "k_syms.o")
     for _ in range(2):   # The first pass finds the addresses, the second puts in the table (it comes after .text, so addresses do not change)
@@ -96,12 +97,16 @@ def main():
         if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
     files["etc/os-release"] = (0o644, f'NAME="Lamella"\nID=lamella\nVERSION="{VERSION}"\nBUILD_ID={NUM}\n'.encode())
     files["etc/resolv.conf"] = "/dev/resolv"   # DHCP decides the name server
-    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/inst.c", "user/kbox.c"]).read_bytes())
+    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/inst.c", "user/fetch.c", "user/kbox.c"]).read_bytes())
+    if "--no-apt" not in sys.argv:   # optional: the tool that installs Debian packages
+        files["bin/apt"] = (0o755, user("apt", ["user/ulib.c", "user/sha.c", "user/crypto.c", "user/tls.c", "user/net.c", "user/upd.c", "user/unpack.c", "user/pgp.c", "user/index.c", "user/solve.c", "user/apt.c"]).read_bytes())
+        for n in ("apt-get", "apt-cache", "dpkg", "dpkg-query"): files["bin/" + n] = "apt"
+    else: files = {k: v for k, v in files.items() if not k.startswith("etc/apt/")}
     files["bin/sh"] = (0o755, user("sh", ["user/ulib.c", "user/sh.c"]).read_bytes())
     files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/init.c"]).read_bytes())
     if "--no-desktop" not in sys.argv:   # optional: the desktop
         files["bin/desktop"] = (0o755, user("desktop", ["user/ulib.c", "user/gui.c", "user/font.c", "user/desktop.c"]).read_bytes())
-        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/settings.c", "user/apps.c"]).read_bytes())
+        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/fps.c", "user/settings.c", "user/apps.c"]).read_bytes())
         for f in sorted((R / "assets/fonts").glob("*")) if "--no-fonts" not in sys.argv else []: files["lamella/fonts/" + f.name] = (0o644, f.read_bytes())
         pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo", "network"]   # same order as I_* in gui.h
         for x in sorted(set(pics) - set(names)): print(f"Note: assets/icons/{x}.png is not used (names you can use: {', '.join(names)})")
@@ -113,7 +118,7 @@ def main():
                     if im.width != im.height: w = max(im.size); sq = Image.new("RGBA", (w, w)); sq.paste(im, ((w - im.width) // 2, (w - im.height) // 2)); im = sq
                     r, g, b, al = im.resize((z, z), Image.LANCZOS).split(); o += Image.merge("RGBA", (b, g, r, al)).tobytes()
             files["lamella/icons.bin"] = (0o644, o)
-        for a in ("files", "settings", "updater", "network"): files["bin/" + a] = "term"
+        for a in ("files", "settings", "updater", "network", "fps"): files["bin/" + a] = "term"
     for a in (R / "user/applets.txt").read_text().split(): files["bin/" + a] = "kbox"
     if (R / "win/winrun.c").exists(): files["bin/winrun"] = (0o755, user("winrun", ["user/ulib.c", "win/winrun.c"], 0x10000000).read_bytes())
     for c in sorted((R / "win/samples").glob("*.c*")):
@@ -121,7 +126,10 @@ def main():
         if not exe.exists() or exe.stat().st_mtime < c.stat().st_mtime: run("g++" if c.suffix == ".cpp" else "gcc", "-static", "-O2", "-s", c, "-o", exe)
         files[f"windows/{c.stem}.exe"] = (0o755, (B / (c.stem + ".exe")).read_bytes())
     bb = R / "tools/busybox/bin/busybox.static"
-    if bb.exists(): files["linux/busybox"] = (0o755, bb.read_bytes())
+    if bb.exists():
+        files["linux/busybox"] = (0o755, bb.read_bytes())
+        for a in "awk ar bunzip2 bzcat bzip2 chgrp chown comm cpio dc diff dos2unix egrep expand expr fgrep fold ftpget getopt groups gunzip gzip id ipcalc less logger logname md5sum mkfifo mktemp nc nice nohup nslookup od paste patch pgrep pidof pkill readlink realpath renice setsid sha1sum sha512sum split stty tac tar timeout truncate tty unexpand unix2dos unxz unzip vi watch wget whoami xz xzcat zcat".split():
+            if "bin/" + a not in files: files["linux/" + a] = "busybox"   # common commands that Lamella does not have
     for f in sorted((R / "extra").glob("*")) if "--test" in sys.argv else []: files[f"extra/{f.name}"] = (0o755, f.read_bytes())
     def tarball(files):
         t = io.BytesIO()
@@ -152,14 +160,16 @@ def main():
         head = bytes(m) + bytes(s2).ljust(55 * 512, b"\0") + c.ljust(1024, b"\0")   # the first 57 sectors that the installer writes to the disk
         live = package(kernel, tarball({**files, "lamella/boot.bin": (0o644, head)}), (R / "NEWS").read_text(encoding="utf8").strip()); o = B / f"lamella-{VERSION}.iso"
         o.write_bytes(mkiso.make(s1, s2, cd, live, (R / "tools/iso-readme.txt").read_bytes(), DATA_SECS)); print(f"OK {o}  {o.stat().st_size // 1024}KB")
-    img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); old = None; sup = b""
+    img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); keep = False; sup = b""; size = (dl + DATA_SECS) * 512
     if img.exists() and "--clean" not in sys.argv:      # keep saved files when building again
-        with open(img, "rb") as f:
-            f.seek(64 * 512); sup = f.read(17 * 512); f.seek(512 + 4 + 20); o = struct.unpack("<II", f.read(8))
-            if b"LAMFS1" in (sup[:6], sup[4096:4102]): f.seek(dl * 512); old = f.read()
-            elif o == (dl, DATA_SECS): f.seek(dl * 512); old = f.read(DATA_SECS * 512); sup = b""
-    with open(img, "wb") as f:
-        f.write(s1); f.write(s2); f.seek(56 * 512); f.write(c); f.seek(64 * 512); f.write(sup); f.seek(a * 512); f.write(pkg); f.seek(dl * 512); f.write(old or b"\0" * (DATA_SECS * 512))
+        with open(img, "rb") as f: f.seek(64 * 512); sup = f.read(17 * 512); f.seek(512 + 4 + 20); keep = b"LAMFS1" in (sup[:6], sup[4096:4102]); sup, keep = (sup, True) if keep else (b"", struct.unpack("<II", f.read(8)) == (dl, DATA_SECS))
+    head = bytearray(dl * 512)
+    for at, d in ((0, bytes(s1) + bytes(s2)), (56, c), (64, sup), (a, pkg)): head[at * 512:at * 512 + len(d)] = d
+    with open(img, "r+b" if keep else "wb") as f:   # never touches the area for saved files
+        big = max([int(x[7:]) << 20 for x in sys.argv if x.startswith("--disk=")] + [img.stat().st_size, size])
+        if big > size: subprocess.run(["fsutil", "sparse", "setflag", str(img)], stdout=subprocess.DEVNULL)   # only take up what is really used
+        f.write(head); f.seek(0, 2)
+        if f.tell() < big: f.seek(big - 1); f.write(b"\0")   # growing with truncate would write all the zeros in between
     img.with_suffix(".upd").write_bytes(pkg)   # update file for a USB stick
     print(f"OK {img}  version {VERSION} ({NUM})  kernel {len(kernel)//1024}KB  initrd {len(initrd)//1024}KB")
 main()

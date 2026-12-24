@@ -1,0 +1,55 @@
+// Connections inside the machine (AF_UNIX): stream / dgram / seqpacket. The name is a file, or an invisible name that begins with \0. Open files can be passed too
+#include "k.h"
+enum { SZ=32768, NEW=0, LISTEN=1, CONN=2, NQ=256, NF=16 };
+struct fdq { struct fdq*next; u32 at; int n; struct file*f[NF]; };        // at: passed together with the byte at this position in the ring of the receiver
+struct ux { struct ux*next,*peer,*pend,*pn; int type,st,np,max,eof,ws,pid,tmo; struct inode*ino; int nl; char nm[108]; u8*b; u32 r,w; struct fdq*q; };
+static struct ux*all;
+static void wake(struct ux*u){ wakeup(u); poll_wake(); }
+static struct ux*make(int type){ struct ux*u=kmalloc(sizeof*u); if(!u) return NULL; if(!(u->b=kmalloc(SZ))){ kfree(u); return NULL; } u->type=type; u->pid=current->tgid; u->next=all; all=u; return u; }
+void ux_close(struct ux*u){
+  for(struct ux**p=&all;*p;p=&(*p)->next) if(*p==u){ *p=u->next; break; } for(struct ux*o=all;o;o=o->next) if(o->peer==u){ o->peer=NULL; wake(o); } while(u->pend){ struct ux*n=u->pend; u->pend=n->pn; ux_close(n); } iput(u->ino); wake(u);
+  while(u->q){ struct fdq*q=u->q; u->q=q->next; for(int k=0;k<q->n;k++) file_put(q->f[k]); kfree(q); } kfree(u->b); kfree(u); }
+static int name_in(u64 a,u32 n,char*nm,int*nl){ struct { u16 fam; char p[108]; } x; memset(&x,0,sizeof x); if(n<3||n>sizeof x) return -EINVAL; if(copy_from_user(&x,a,n)) return -EFAULT; if(x.fam!=1) return -EINVAL; memcpy(nm,x.p,108); *nl=n-2; if(*nm){ int l=0; while(l<107&&nm[l]) l++; nm[l]=0; *nl=l+1; } return 0; }
+static int name_out(struct ux*u,u64 a,u64 al){ if(!a||!al) return 0; struct { u16 fam; char p[108]; } x; memset(&x,0,sizeof x); x.fam=1; u32 n,z=2; if(copy_from_user(&n,al,4)) return -EFAULT; if(u&&u->nl){ memcpy(x.p,u->nm,108); z+=u->nl; } return copy_to_user(a,&x,MIN(n,z))||copy_to_user(al,&z,4)?-EFAULT:0; }
+static int lookup(u64 a,u32 n,int type,struct ux**o){   // Finds who is waiting at a name
+  char nm[108]; int nl,e=name_in(a,n,nm,&nl); if(e) return e; struct inode*i=NULL; if(*nm&&(e=namei(current->files->cwd,nm,1,&i))) return e; e=-ECONNREFUSED; for(struct ux*u=all;u;u=u->next) if(*nm?u->ino&&u->ino==i:u->nl==nl&&!*u->nm&&!memcmp(u->nm,nm,nl)){ if(u->type!=type) e=-EPROTOTYPE; else if(type!=2&&u->st!=LISTEN) continue; else { *o=u; e=0; } break; } if(i&&i->type!=T_SOCK) e=-ECONNREFUSED; iput(i); return e; }
+static int waits(struct ux*u,u64 dl){ int r=sleep_on(u,dl); return r==-EINTR?dl?-EINTR:-ERESTART:dl&&ticks>=dl?-EAGAIN:0; }
+static struct file*fnew(struct ux*u,int fl){ struct file*f=file_new(); struct inode*i=inode_new(T_SOCK,0777); if(!f||!i){ if(f) kfree(f); iput(i); return NULL; } i->dev=DEV_SOCK; f->ino=i; f->ux=u; f->flags=2|(fl&04000); return f; }
+i64 ux_socket(int type,u64 pair){   // pair: 0=just one. Otherwise where to write the numbers of the two connected ends
+  int t=type&15,cx=!!(type&02000000); if(t!=1&&t!=2&&t!=5) return -EPROTONOSUPPORT; struct ux*u[2]={make(t),pair?make(t):NULL}; int fd[2]={-1,-1},n=pair?2:1; if(!u[0]||(pair&&!u[1])){ for(int k=0;k<2;k++) if(u[k]) ux_close(u[k]); return -ENOMEM; } if(pair){ u[0]->peer=u[1]; u[1]->peer=u[0]; u[0]->st=u[1]->st=CONN; }
+  int e=0; for(int k=0;k<n;k++){ struct file*f=e?NULL:fnew(u[k],type); if(!f){ ux_close(u[k]); if(!e) e=-ENOMEM; continue; } fd[k]=fd_alloc(f,cx); if(fd[k]<0){ e=fd[k]; file_put(f); } } if(!e&&pair&&copy_to_user(pair,fd,8)) e=-EFAULT; if(e){ for(int k=0;k<n;k++) if(fd[k]>=0){ file_put(current->files->fd[fd[k]]); current->files->fd[fd[k]]=NULL; } return e; } return pair?0:fd[0]; }
+static u32 avail(struct ux*u){ return u->w-u->r; }
+static void ring(struct ux*u,u32 at,void*p,u32 n,int in){ for(u8*b=p;n;){ u32 a=at%SZ,m=MIN(n,SZ-a); if(in) memcpy(u->b+a,b,m); else memcpy(b,u->b+a,m); b+=m; at+=m; n-=m; } }
+static int uring(struct ux*u,u32 at,u64 p,u32 n,int in){ while(n){ u32 a=at%SZ,m=MIN(n,SZ-a); if(in?copy_from_user(u->b+a,p,m):copy_to_user(p,u->b+a,m)) return -EFAULT; p+=m; at+=m; n-=m; } return 0; }
+static int iov(u64 um,struct msg*m,u64 i,u64*v){ if(um) return copy_from_user(v,m->iov+i*16,16)?-EFAULT:0; v[0]=m->iov; v[1]=m->ctl; return 0; }
+static int rights_in(struct msg*m,struct fdq**o){   // Files to pass (SCM_RIGHTS)
+  *o=NULL; for(u64 at=0;at+16<=m->cl;){ struct { u64 len; int lv,ty; } h; if(copy_from_user(&h,m->ctl+at,16)) return -EFAULT; if(h.len<16||h.len>m->cl-at) return -EINVAL; if(h.lv==1&&h.ty==1&&!*o){ int n=(h.len-16)/4,fd[NF]; if(n>NF) return -EINVAL; if(copy_from_user(fd,m->ctl+at+16,n*4)) return -EFAULT; for(int k=0;k<n;k++) if((u32)fd[k]>=NFD||!current->files->fd[fd[k]]) return -EBADF; if(n){ struct fdq*q=kmalloc(sizeof*q); if(!q) return -ENOMEM; for(int k=0;k<n;k++){ q->f[k]=current->files->fd[fd[k]]; q->f[k]->refs++; } q->n=n; *o=q; } } at+=(h.len+7)&~7ULL; } return 0; }
+static void rights_put(struct ux*to,struct fdq*q){ if(!q) return; q->at=to->w; struct fdq**p=&to->q; while(*p) p=&(*p)->next; *p=q; }
+static void rights_free(struct fdq*q){ if(q){ for(int k=0;k<q->n;k++) file_put(q->f[k]); kfree(q); } }
+i64 ux_send(struct ux*u,u64 um,struct msg*m,int fl,int nb){
+  nb|=fl&0x40; if(m->niov>1024) return -EMSGSIZE; struct ux*to=u->peer; struct fdq*q=NULL; int e; if(m->name&&u->type==2){ if((e=lookup(m->name,m->nlen,2,&to))) return e; } if(um&&m->cl&&(e=rights_in(m,&q))) return e; if(u->type==2&&!to){ rights_free(q); return u->st==CONN?-ECONNREFUSED:-ENOTCONN; } if(u->type!=2&&u->st!=CONN){ rights_free(q); return -ENOTCONN; }
+  u64 tot=0,v[2],k=0; for(u64 i=0;i<m->niov;i++){ if((e=iov(um,m,i,v))) goto out; tot+=v[1]; } if(u->type!=1&&tot>SZ-8){ e=-EMSGSIZE; goto out; }
+  #define FULL(x) for(;;){ if(u->type!=2) to=u->peer; if(!to||to->eof||u->ws){ e=-EPIPE; if(!k&&!(fl&0x4000)) send_sig(current,SIGPIPE); goto out; } if(x) break; if(nb){ e=-EAGAIN; goto out; } if((e=waits(to,u->tmo?ticks+u->tmo:0))) goto out; if(u->type==2){ struct ux*o=all; while(o&&o!=to) o=o->next; if(!o){ e=-ECONNREFUSED; goto out; } } }
+  if(u->type!=1){ FULL(SZ-avail(to)>=tot+4) u32 z=tot,at=to->w+4; for(u64 i=0;i<m->niov;i++){ if((e=iov(um,m,i,v))||(e=uring(to,at,v[0],v[1],1))) goto out; at+=v[1]; } ring(to,to->w,&z,4,1); rights_put(to,q); q=NULL; to->w=at; wake(to); return tot; }
+  for(u64 i=0;i<m->niov;i++){ if((e=iov(um,m,i,v))) goto out; while(v[1]){ FULL(avail(to)<SZ) u32 n=MIN(v[1],SZ-avail(to)); if((e=uring(to,to->w,v[0],n,1))) goto out; rights_put(to,q); q=NULL; to->w+=n; k+=n; v[0]+=n; v[1]-=n; wake(to); } } e=0;
+out: rights_free(q); return k?(i64)k:e; }
+i64 ux_recv(struct ux*u,u64 um,struct msg*m,u64 nl,int fl,int nb){
+  nb|=fl&0x40; u64 cl=um?m->cl:0; m->cl=0; m->fl=0; if(m->niov>1024) return -EMSGSIZE; if(u->type!=2&&u->st!=CONN) return u->st==LISTEN?-EINVAL:-ENOTCONN; u64 k=0,v[2]; int e=0,peek=fl&2;
+  while(!avail(u)){ if(u->eof||(u->type!=2&&!u->peer)) return 0; if(nb) return -EAGAIN; if((e=waits(u,u->tmo?ticks+u->tmo:0))) return e; } u32 at=u->r,n=avail(u); if(u->type!=1){ ring(u,at,&n,4,0); at+=4; }
+  struct fdq*q=u->q&&u->q->at==u->r?u->q:NULL; u32 lim=~0u; if(u->type==1){ struct fdq*x=q?q->next:u->q; if(x) lim=x->at-u->r; }   // Stop before the place where the next file is attached
+  for(u64 i=0;i<m->niov;i++){ if((e=iov(um,m,i,v))) return e; while(v[1]){ u32 have=u->type==1?MIN(avail(u)-(u32)k,lim-(u32)k):n-(u32)k; if(!have){ if(u->type==1&&(fl&0x100)&&!peek&&k<lim&&!nb&&!u->eof&&u->peer){ if(waits(u,0)) goto end; continue; } goto end; } u32 z=MIN(v[1],have); if((e=uring(u,at+k,v[0],z,0))) return k&&u->type==1?(i64)k:e; k+=z; v[0]+=z; v[1]-=z; } }
+end: if(q){ int fd[NF],c=0,room=cl>=20?(cl-16)/4:0; if(!peek){ u->q=q->next; for(int j=0;j<q->n;j++){ int d=c<room?fd_alloc(q->f[j],!!(fl&0x40000000)):-1; if(d<0){ m->fl|=8; file_put(q->f[j]); } else fd[c++]=d; } kfree(q); if(c){ struct { u64 len; int lv,ty; } h={16+c*4,1,1}; if(copy_to_user(m->ctl,&h,16)||copy_to_user(m->ctl+16,fd,c*4)) return -EFAULT; m->cl=MIN(cl,(h.len+7)&~7ULL); } } }
+  if(u->type!=1&&k<n) m->fl|=0x20; if(!peek){ u->r+=u->type==1?k:n+4; wake(u); } if(m->name&&nl) name_out(NULL,m->name,nl); return u->type!=1&&(fl&0x20)?n:k; }
+i64 ux_rw(struct ux*u,u64 b,u64 n,int nb,int w){ struct msg m={0,0,0,b,1,n,0,0,0}; return w?ux_send(u,0,&m,0,nb):ux_recv(u,0,&m,0,0,nb); }
+int ux_poll(struct ux*u){ if(u->st==LISTEN) return u->np>0; if(u->type==2) return 4|(avail(u)!=0); if(u->st==NEW) return 20; struct ux*p=u->peer; return (avail(u)||u->eof||!p?1:0)|(!p||u->ws||SZ-avail(p)>=2048?4:0)|(!p||(u->eof&&u->ws)?16:0); }
+int ux_ready(struct ux*u){ return u->type==1?(int)avail(u):0; }
+i64 ux_ctl(struct ux*u,int nr,u64 a,u64 b,u64 c,u64 d,int nb){
+  int e; switch(nr){
+  case 49: { char nm[108]; int nl; if((e=name_in(a,b,nm,&nl))) return e; if(u->nl) return -EINVAL; if(*nm){ struct inode*p,*i; char last[256]; if((e=nameip(current->files->cwd,nm,&p,last))) return e==-EEXIST?-EADDRINUSE:e; if((i=dir_find(p,last))){ iput(i); iput(p); return -EADDRINUSE; } if(p->proc||!(i=inode_new(T_SOCK,0777&~current->files->umask))){ iput(p); return -EACCES; } e=dir_add(p,last,i); iput(p); if(e){ iput(i); return e; } u->ino=i; } else for(struct ux*o=all;o;o=o->next) if(o->nl==nl&&!*o->nm&&!memcmp(o->nm,nm,nl)) return -EADDRINUSE; memcpy(u->nm,nm,108); u->nl=nl; return 0; }
+  case 50: if(u->type==2) return -EOPNOTSUPP; if(!u->nl||u->st==CONN) return -EINVAL; u->st=LISTEN; u->max=MAX(1,MIN((int)a,NQ)); return 0;
+  case 43: case 288: { if(u->st!=LISTEN) return -EINVAL; while(!u->np){ if(nb) return -EAGAIN; if((e=waits(u,0))) return e; } struct ux*n=u->pend; int fl=nr==288?c:0; struct file*f=fnew(n,fl); if(!f) return -ENOMEM; int fd=fd_alloc(f,!!(fl&02000000)); if(fd<0){ f->ux=NULL; file_put(f); return fd; } u->np--; u->pend=n->pn; n->pn=NULL; wake(u); name_out(n->peer,a,b); return fd; }
+  case 42: { struct ux*l; if(u->type==2){ if((e=lookup(a,b,2,&l))) return e; u->peer=l; u->st=CONN; return 0; } if(u->st==CONN) return -EISCONN; if(u->st==LISTEN) return -EINVAL; for(;;){ if((e=lookup(a,b,u->type,&l))) return e; if(l->np<l->max) break; if(nb) return -EAGAIN; if((e=waits(l,0))) return e; } struct ux*n=make(u->type); if(!n) return -ENOMEM; n->pid=l->pid; n->nl=l->nl; memcpy(n->nm,l->nm,108); n->peer=u; u->peer=n; n->st=u->st=CONN; u->pid=current->tgid; struct ux**q=&l->pend; while(*q) q=&(*q)->pn; *q=n; l->np++; wake(l); return 0; }
+  case 48: if(u->st!=CONN) return -ENOTCONN; if((int)a!=1) u->eof=1; if((int)a>0){ u->ws=1; if(u->peer) u->peer->eof=1,wake(u->peer); } wake(u); return 0;
+  case 51: return name_out(u,a,b); case 52: return u->peer?name_out(u->peer,a,b):-ENOTCONN;
+  case 54: if(a==1&&b==20){ i64 t[2]; if(d<16||copy_from_user(t,c,16)) return -EINVAL; u->tmo=t[0]*HZ+(t[1]*HZ+999999)/1000000; } return 0;
+  case 55: { int v[3]={0}; u32 n,z=4; if(copy_from_user(&n,d,4)) return -EFAULT; if(a!=1) return -EOPNOTSUPP; if(b==3) v[0]=u->type; else if(b==7||b==8) v[0]=SZ; else if(b==30) v[0]=u->st==LISTEN; else if(b==39) v[0]=1; else if(b==17){ if(!u->peer) return -ENOTCONN; v[0]=u->peer->pid; z=12; } n=MIN(n,z); return copy_to_user(c,v,n)||copy_to_user(d,&n,4)?-EFAULT:0; } } return -EOPNOTSUPP; }

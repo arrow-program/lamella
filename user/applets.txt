@@ -1,2 +1,5 @@
-help ls cat echo cp mv rm mkdir rmdir ln touch pwd ps kill uname clear head tail wc grep sort uniq cut tr find du free uptime date sleep env true false test [ seq tee hexdump chmod stat which sync poweroff reboot basename dirname yes edit top calc keymap display sha256sum cmp printf rev nl xargs time sed update install net ping disk df
+help ls cat echo cp mv rm mkdir rmdir ln touch pwd ps kill uname clear head tail wc grep sort uniq cut tr find du free fetch uptime date sleep env true false test [ seq tee hexdump chmod stat which sync poweroff reboot basename dirname yes edit top calc keymap display sha256sum cmp printf rev nl xargs time sed update install net ping disk df
 startup
+more
+less
+pager

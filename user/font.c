@@ -1,10 +1,11 @@
 // Reads TrueType and draws text. Mode 0 = dot text (the lightest), 1 = smooth (shades), 2 = ClearType (a different strength for each red, green and blue stripe)
 #include "gui.h"
+#include "../kernel/vt.h"
 #include "../kernel/font.h"
 static u8 gl[95][16]; int g_mode; static int have;
 struct glyph { u32 cp; i16 l,t,w,h,adv; u8*c; };   // c: 3 bytes for a pixel (strength of red, green, blue)
 struct font { const u8*d,*loca,*glyf,*cmap,*hmtx; int lf,nh,ng,upm; double sz; int base,fixed; struct glyph*tab; int cap,n; };
-static struct font F[3]; int g_big;   // 0 = screen 1 = terminal 2 = headings / g_big: large pointer
+static struct font F[3]; int g_big,g_fps=240,g_meter;   // 0 = screen 1 = terminal 2 = headings / g_big: large pointer
 static u32 u2(const u8*p){ return p[0]<<8|p[1]; } static int s2(const u8*p){ return (i16)u2(p); } static u32 u4(const u8*p){ return u2(p)<<16|u2(p+2); }
 static const u8*tbl(const u8*d,const char*t){ for(int i=0,n=u2(d+4);i<n;i++) if(!memcmp(d+12+i*16,t,4)) return d+u4(d+12+i*16+8); return NULL; }
 static int fopen_(struct font*f,const char*p,double sz,int base,int fixed){
@@ -46,10 +47,10 @@ static inline u32 mix(u32 b,u32 f,const u8*c){ int r=b>>16&255,g=b>>8&255,l=b&25
 static u32 next(const char**s,const char*e){ u32 c=(u8)*(*s)++; int n=c>=0xf0?3:c>=0xe0?2:c>=0xc0?1:0; if(!n) return c<128?c:0xfffd; c&=0x3f>>n; while(n--){ if(*s>=e||(**s&0xc0)!=0x80) return 0xfffd; c=c<<6|((u8)*(*s)++&63); } return c; }
 static void put(struct surf*s,const struct rect*r,struct glyph*g,int x,int y,u32 fg){ struct rect i; if(!g->c||!r_and((struct rect){x+g->l,y+g->t,g->w,g->h},*r,&i)) return; for(int yy=i.y;yy<i.y+i.h;yy++){ u32*p=s->px+(i64)(yy-s->oy)*s->stride+i.x-s->ox; const u8*c=g->c+((yy-y-g->t)*g->w+i.x-x-g->l)*3; for(int k=0;k<i.w;k++,c+=3) if(c[0]|c[1]|c[2]) p[k]=c[0]==255&&c[1]==255&&c[2]==255?fg:mix(p[k],fg,c); } }
 
-// Read the settings again. In /home/.desktop: "text 0|1|2" (how text is drawn), "color 0|1|2" (blue, teal, high contrast), "pointer 1" (large pointer)
+// Read the settings again. In /home/.desktop: "text 0|1|2" (how text is drawn), "color 0|1|2" (blue, teal, high contrast), "pointer 1" (large pointer), "fps N" (limit of pictures per second), "meter 1" (show the rate in the taskbar)
 void g_init(void){
   static int once; if(!once){ once=1; for(int c=0;c<95;c++){ for(int x=0;x<5;x++) for(int y=0;y<8;y++) if(font5[c][x]>>y&1) gl[c][y*2]|=0x40>>x,gl[c][y*2+1]|=0x40>>x; for(int y=0;y<16;y++){ u8 g=gl[c][y]; gl[c][y]=g|(g>>1&~(g<<1)); } } have=fopen_(&F[0],"/lamella/fonts/sans.ttf",14.5,13,0)&&fopen_(&F[1],"/lamella/fonts/mono.ttf",13.29,12,8)&&fopen_(&F[2],"/lamella/fonts/sans.ttf",22,20,0); }
-  int m=1,col=0; i64 h=open("/home/.desktop",0,0); if(h>=0){ char b[128]={0}; read(h,b,127); close(h); char*p=strstr(b,"text "); if(p&&p[5]>='0'&&p[5]<='2') m=p[5]-'0'; p=strstr(b,"color "); if(p&&p[6]>='0'&&p[6]<='2') col=p[6]-'0'; g_big=!!strstr(b,"pointer 1"); } if(!have) m=0; theme_set(col);
+  int m=1,col=0; i64 h=open("/home/.desktop",0,0); if(h>=0){ char b[128]={0}; read(h,b,127); close(h); char*p=strstr(b,"text "); if(p&&p[5]>='0'&&p[5]<='2') m=p[5]-'0'; p=strstr(b,"color "); if(p&&p[6]>='0'&&p[6]<='2') col=p[6]-'0'; g_big=!!strstr(b,"pointer 1"); g_meter=!!strstr(b,"meter 1"); p=strstr(b,"fps "); g_fps=p?MAX(10,MIN(atoi(p+4),1000)):240; } if(!have) m=0; theme_set(col);
   if(m!=g_mode) for(int k=0;k<3;k++){ for(int i=0;i<F[k].cap;i++) free(F[k].tab[i].c); free(F[k].tab); F[k].tab=NULL; F[k].cap=F[k].n=0; } g_mode=m; }
 int g_smooth(void){ return have; }
 // Returns how many bytes fit in px pixels, and puts the width in *w
@@ -60,5 +61,5 @@ void g_text(struct surf*s,int x,int y,const char*t,int n,u32 fg){ if(n<0) n=strl
 void g_title(struct surf*s,int x,int y,const char*t,u32 fg){ if(!g_mode){ g_text(s,x,y+6,t,-1,fg); return; } const char*e=t+strlen(t); while(t<e){ struct glyph*g=glyph(&F[2],next(&t,e)); put(s,&s->c,g,x,y,fg); x+=g->adv; } }
 // For the terminal: an 8x16 cell filled with its background. Use only where it is sure to fit
 void g_char(struct surf*s,int x,int y,int c,u32 fg,u32 bg){
-  u32*p=s->px+(i64)y*s->stride+x; if(g_mode){ u64 b=bg|(u64)bg<<32; for(int i=0;i<16;i++,p+=s->stride){ u64*q=(u64*)p; q[0]=q[1]=q[2]=q[3]=b; } struct rect r={x,y,8,16}; if(c>32) put(s,&r,glyph(&F[1],c),x,y,fg); return; }
-  static const u8 none[16]; const u8*g=c>32&&c<127?gl[c-32]:none; u64 t[4]={bg|(u64)bg<<32,bg|(u64)fg<<32,fg|(u64)bg<<32,fg|(u64)fg<<32}; for(int i=0;i<16;i++,p+=s->stride){ int b=g[i]; u64*q=(u64*)p; q[0]=t[b>>6]; q[1]=t[b>>4&3]; q[2]=t[b>>2&3]; q[3]=t[b&3]; } }
+  u32*p=s->px+(i64)y*s->stride+x; u8 bx[16]; int box=c>=0xb0&&box_row(c,0)>=0; if(box) for(int i=0;i<16;i++) bx[i]=box_row(c,i); if(g_mode&&!box){ u64 b=bg|(u64)bg<<32; for(int i=0;i<16;i++,p+=s->stride){ u64*q=(u64*)p; q[0]=q[1]=q[2]=q[3]=b; } struct rect r={x,y,8,16}; if(c>32) put(s,&r,glyph(&F[1],c),x,y,fg); return; }
+  static const u8 none[16]; const u8*g=box?bx:c>32&&c<127?gl[c-32]:none; u64 t[4]={bg|(u64)bg<<32,bg|(u64)fg<<32,fg|(u64)bg<<32,fg|(u64)fg<<32}; for(int i=0;i<16;i++,p+=s->stride){ int b=g[i]; u64*q=(u64*)p; q[0]=t[b>>6]; q[1]=t[b>>4&3]; q[2]=t[b>>2&3]; q[3]=t[b&3]; } }

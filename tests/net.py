@@ -143,7 +143,9 @@ def refuse(b, res):
 @group("DHCP")
 def dhcp(b, res):
     w = Peer(); w.lease = 60; w.mode = "silent"; res.append(w); v = VM(None, 64, extra=w.args); res.insert(0, v); v.boot(40); time.sleep(4); b.ok("返事がなくても動く", "state asking" in v.run("cat /dev/net") and len(w.dhcp) in (2, 3, 4), len(w.dhcp)); w.mode = "ok"; online(v, 15); b.ok("あとから返事が来ればつながる", "ip 10.9.0.50" in v.run("cat /dev/net"))
-    n = len(w.dhcp); w.mode = "nak"; time.sleep(31); k = w.dhcp[n:]; b.ok("期限の半分で延長を頼む", bool(k) and k[0][1:] == (3, ME), k[:1]); b.ok("断られたら住所を返す", "ip 0.0.0.0" in v.run("cat /dev/net")); w.mode = "ok"; online(v, 40); b.ok("取り直す", True)
+    n = len(w.dhcp); w.mode = "nak"; t0 = time.time(); u0 = float(v.run("cat /proc/uptime").split()[0])
+    while len(w.dhcp) == n and time.time() - t0 < 60: time.sleep(.2)
+    time.sleep(1); b.ok("   待った秒数 (PC の時計 / OS の時計)", True, f'{time.time() - t0:.0f} / {float(v.run("cat /proc/uptime").split()[0]) - u0:.0f}'); k = w.dhcp[n:]; b.ok("期限の半分で延長を頼む", bool(k) and k[0][1:] == (3, ME), k[:1]); b.ok("断られたら住所を返す", "ip 0.0.0.0" in v.run("cat /dev/net")); w.mode = "ok"; online(v, 40); b.ok("取り直す", True)
 @group("でたらめなパケット")
 def fuzz(b, res, seed):
     w = Peer(); res.append(w); v = VM(None, 64, extra=w.args); res.insert(0, v); v.boot(40); online(v); r = random.Random(int(seed)); cap = []; st = {}

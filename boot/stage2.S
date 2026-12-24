@@ -25,6 +25,13 @@ data_secs:      .long 0
 
 begin:
     mov %dl, drive
+    mov TICK, %eax
+    mov %eax, start_t
+    movl $0, INFO+40        # 時刻を残したという印は最後に付ける
+    movl $0, MARKS+24
+    movl $0, MARKS+28
+    xor %bx, %bx
+    call mark
     cmp $0xcd00, %si        # cdboot.S から来た: 1 セクタ 2048 バイト
     jne 1f
     movb $2, cdshift
@@ -102,10 +109,19 @@ go: mov slot, %ebx
     jne bad
     cmpl $0x00314450, HDR+4
     jne bad
+    call splash             # 起動画面
+    mov $1, %bx
+    call mark
+    mov $s_kernel, %bx
+    call item
     mov HDR+16, %ebp        # カーネル
     mov $KPHYS, %edi
     call load
     jc bad
+    mov $2, %bx
+    call mark
+    mov $s_files, %bx
+    call item
     mov HDR+20, %ebp        # ファイル一式
     mov $IPHYS, %edi
     call load
@@ -124,6 +140,10 @@ go: mov slot, %ebx
     jc bad
 1:  testl $1, flags         # 試すときだけ、中身が壊れていないか足し算で確かめる
     jz ok
+    mov $3, %bx
+    call mark
+    mov $s_check, %bx
+    call item
     call unreal
     xor %eax, %eax
     mov $KPHYS, %edi
@@ -166,7 +186,15 @@ ctl_sum:                    # bx の記録: eax = 正しい検査値、正しけ
     cmp %eax, 20(%bx)
 1:  ret
 
-ok:
+ok: mov $1, %ah             # 読んでいる間に Esc が押されたら、起動画面を出さず文字画面へ
+    int $0x16
+    jz 1f
+    cmp $27, %al
+    jne 1f
+    orl $16, flags
+    xor %ah, %ah
+    int $0x16
+1:
     # メモリマップ
     xor %ebx, %ebx
     mov $E820, %di
@@ -203,6 +231,9 @@ ok:
     mov %eax, INFO+32
     mov slot_secs, %eax
     mov %eax, INFO+36
+    mov $4, %bx
+    call mark
+    movl $0x4b52414d, INFO+40
 
     cli
     lgdt gdtr
@@ -239,7 +270,9 @@ load:
     mov $0x42, %ah
     mov drive, %dl
     int $0x13
-    popal
+    jnc 3f
+    mov %ah, derr           # 診断用。CF は変わらない
+3:  popal
     jc 8f
     call unreal             # BIOS が解除することがあるので毎回入り直す
     push %esi
@@ -253,6 +286,7 @@ load:
     pop %esi
     add %ecx, %esi
     sub %ecx, %ebp
+    call bar
     jmp load
 9:  clc
 8:  ret
@@ -280,17 +314,291 @@ unreal:
     sti
     ret
 
-fail:
-    mov $msg, %si
-2:  lodsb
-    test %al, %al
-    jz 3f
-    mov $0x0e, %ah
+# ---- 起動画面 (80x25 の文字画面)。上にロゴと時計、下に起動順のツリー。同じ配置を kernel/splash.c が引き継ぐ ----
+.set VER, HDR+64
+.set BARN, 80               # 棒の長さ。読み込みで BARN*3/5 まで伸び、残りはカーネルが伸ばす
+.set MARKS, INFO+48         # 各段階の時刻 (TSC): 始まり、カーネル、ファイル一式、確認、終わり
+.set TICK, 0x46c            # BIOS の時計 (1 秒に 18.2 回)
+.macro CELL x, y
+    mov $((\y)*80+(\x))*2, %di
+.endm
+mark:                       # bx 番目に今の時刻を書く
+    pushal
+    rdtsc
+    shl $3, %bx
+    mov %eax, MARKS(%bx)
+    mov %edx, MARKS+4(%bx)
+    popal
+    ret
+splash:                     # 版が起動画面に対応していなければ、ふつうの文字画面に戻すだけ
+    pushal
+    push %es
+    movb $0, shown
+    mov $3, %ax
     int $0x10
-    jmp 2b
-3:  hlt
-    jmp 3b
-msg:   .asciz "Lamella: no usable system on this disk"
+    cmpl $1, HDR+408
+    jne 9f
+    mov $1, %ah             # カーソルを消す
+    mov $0x2000, %cx
+    int $0x10
+    mov $dac, %si           # 色 1-3 をロゴの色にする
+    xor %bx, %bx
+    mov $6, %bp
+1:  lodsb                   # 番号、赤、青、緑
+    mov %al, %bl
+    lodsb
+    mov %al, %dh
+    lodsw
+    mov %ax, %cx
+    mov $0x1010, %ax
+    int $0x10
+    dec %bp
+    jnz 1b
+    mov $0xb800, %ax
+    mov %ax, %es
+    cld
+    mov $screen, %si
+    xor %di, %di
+    mov $2000, %cx
+    rep movsw
+    CELL 23, 1              # "Lamella " の後ろに版
+    mov $VER, %si
+    mov $15, %ah
+    call puts
+    mov HDR+16, %eax
+    cmpl $0, slot_secs      # CD ではカーネルを 2 回読む
+    jne 4f
+    add %eax, %eax
+4:  add HDR+20, %eax
+    mov %eax, total
+    movl $0, count
+    movw $9, row            # "Boot loader" の行
+    movb $1, shown
+9:  pop %es
+    popal
+    ret
+puts:                       # si の文字列を ah の色で es:di へ
+    lodsb
+    test %al, %al
+    jz 1f
+    stosw
+    jmp puts
+1:  ret
+num:                        # eax を ch の色で、di で終わるように右から cl けた以上書く
+    push %edx
+    push %ebx
+    mov $10, %ebx
+1:  xor %edx, %edx
+    div %ebx
+    add $'0', %dl
+    mov %ch, %dh
+    mov %dx, %es:(%di)
+    sub $2, %di
+    dec %cl
+    test %eax, %eax
+    jnz 1b
+    cmp $0, %cl
+    jg 1b
+    pop %ebx
+    pop %edx
+    ret
+item:                       # bx の名前の段階を始める。1 つ前の段階の枝を「つづく」形に変える
+    cmpb $0, shown
+    je 9f
+    pushal
+    push %es
+    mov $0xb800, %ax
+    mov %ax, %es
+    imul $160, row, %di
+    cmpw $9, row
+    je 1f
+    movb $0xc3, %es:(%di)
+1:  add $160, %di
+    incw row
+    mov $0x03c0, %ax
+    stosw
+    mov $0x03c4, %ax
+    stosw
+    add $2, %di
+    mov %bx, %si
+    mov $15, %ah
+    call puts
+    mov TICK, %eax
+    mov %eax, item_t
+    movl $0, item_c
+    pop %es
+    popal
+9:  ret
+bar:                        # ecx セクタ読んだ
+    cmpb $0, shown
+    je 9f
+    pushal
+    push %es
+    mov $0xb800, %ax
+    mov %ax, %es
+    add %ecx, item_c
+    add count, %ecx
+    mov %ecx, count
+    mov TICK, %eax          # 描くのは時計が進んだ時だけ (画面への書き込みは遅い)
+    cmp drawn, %eax
+    je 3f
+    mov %eax, drawn
+    mov $(BARN*3/5), %eax
+    mul %ecx
+    divl total
+    cmp $(BARN*3/5), %ax
+    jbe 1f
+    mov $(BARN*3/5), %ax
+1:  mov %ax, %cx
+    jcxz 2f
+    CELL 0, 6
+    mov $0x03dc, %ax
+    cld
+    rep stosw
+2:  imul $160, row, %bp     # 読んだ量
+    lea 52(%bp), %di
+    mov item_c, %eax
+    shr $1, %eax
+    mov $0x0701, %cx
+    call num
+    lea 56(%bp), %di
+    mov $kb, %si
+    mov $7, %ah
+    call puts
+    mov TICK, %eax          # この段階の時間
+    sub item_t, %eax
+    call cs_
+    lea 96(%bp), %di
+    mov $0x0e02, %cx
+    mov %eax, %ebx
+    xor %edx, %edx
+    mov $100, %esi
+    div %esi
+    push %eax
+    mov %edx, %eax
+    call num
+    movw $0x0e2e, %es:(%di)
+    sub $2, %di
+    pop %eax
+    mov $0x0e01, %cx
+    call num
+    call clock
+3:  pop %es
+    popal
+9:  ret
+cs_:                        # BIOS の時計の数 eax を 1/100 秒に
+    push %edx
+    push %ebx
+    mov $5493, %ebx
+    mul %ebx
+    mov $1000, %ebx
+    div %ebx
+    pop %ebx
+    pop %edx
+    ret
+clock:                      # 大きな数字の時計
+    mov TICK, %eax
+    sub start_t, %eax
+    call cs_
+    mov $digit_x, %si
+    mov $4, %bp
+1:  xor %edx, %edx
+    mov $10, %ebx
+    div %ebx
+    push %eax
+    test %eax, %eax         # 10 秒の位の 0 は出さない
+    jnz 2f
+    test %dx, %dx
+    jnz 2f
+    cmp $1, %bp
+    je 4f
+2:  imul $24, %dx, %bx
+    add $digits, %bx
+    lodsw
+    push %si
+    mov %ax, %di
+    mov %bx, %si
+    mov $3, %dx
+3:  mov $4, %cx
+    rep movsw
+    add $(80-4)*2, %di
+    dec %dx
+    jnz 3b
+    pop %si
+4:  pop %eax
+    dec %bp
+    jnz 1b
+    ret
+digit_x:  .word (80+75)*2, (80+70)*2, (80+63)*2, (80+58)*2
+kb:       .asciz "KB"
+s_kernel: .asciz "B1 Kernel"
+s_files:  .asciz "B2 System files"
+s_check:  .asciz "B3 Check the update"
+dac:      .byte 1, 15, 49, 31, 2, 22, 57, 42, 3, 35, 63, 52, 5, 46, 63, 40, 20, 60, 46, 38, 57, 27, 51, 55   # 番号、赤、青、緑 (kernel/splash.c の dacs と同じ)
+shown:    .byte 0
+.balign 4
+total:    .long 0
+count:    .long 0
+start_t:  .long 0
+item_t:   .long 0
+item_c:   .long 0
+drawn:    .long 0
+row:      .word 0
+.balign 2
+screen:   .incbin "build/splash.cel"
+digits:   .incbin "build/digits.cel"
+
+fail:                       # どちらの版も使えない: 診断を出して、キーで起動し直す
+    mov $3, %ax
+    int $0x10
+    mov $msg, %si
+    call say
+    mov derr, %al
+    call hex
+    mov $msg2, %si
+    call say
+    mov $dap_lba+3, %di
+    mov $4, %cx
+1:  mov (%di), %al
+    call hex
+    dec %di
+    loop 1b
+    mov $msg3, %si
+    call say
+    sti
+1:  xor %ax, %ax            # たまっていたキーは読み捨てる
+    int $0x16
+    mov $1, %ah
+    int $0x16
+    jnz 1b
+    int $0x19
+say:
+    lodsb
+    test %al, %al
+    jz 1f
+    call chr
+    jmp say
+1:  ret
+hex:
+    push %ax
+    shr $4, %al
+    call 1f
+    pop %ax
+1:  and $15, %al
+    cmp $10, %al
+    sbb $0x69, %al
+    das
+chr:
+    pusha
+    mov $0x0e, %ah
+    mov $7, %bx
+    int $0x10
+    popa
+    ret
+msg:   .asciz "STOPPED at B0  Boot loader\r\n\r\nWhy     No usable system on this disk.\r\nDisk    status "
+msg2:  .asciz ", sector "
+msg3:  .asciz "\r\nTry     Status 00: the system is damaged. Install it again.\r\n        Other: the disk cannot be read. Check the disk and the cable.\r\nHelp    github.com/arrow-program/lamella/blob/main/BOOT.md\r\n\r\nPress a key to restart."
+derr:  .byte 0
 drive: .byte 0
 .balign 4
 dap:   .byte 16, 0

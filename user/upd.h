@@ -2,7 +2,7 @@
 #pragma once
 #include "ulib.h"
 struct sha { u32 h[8]; u64 n; u8 b[64]; }; void sha_init(struct sha*); void sha_add(struct sha*,const void*,u64); void sha_end(struct sha*,u8 out[32]); double root(double x,int n);
-struct uhdr { char magic[8]; u32 build,proto,ksecs,isecs,ibytes,sum; u8 sha[32]; char ver[16],note[256]; u8 sig[64]; u32 skip,fs; u8 pad[104]; };   // kernel/k.h と同じ
+struct uhdr { char magic[8]; u32 build,proto,ksecs,isecs,ibytes,sum; u8 sha[32]; char ver[16],note[256]; u8 sig[64]; u32 skip,fs,splash,test; u8 pad[96]; };   // kernel/k.h と同じ
 struct upd { struct uhdr h; int fd; char from[64]; struct ext { u64 off,len; } *x; int nx; u64 size; int net; };   // net: ネットで見つけただけで、まだ取っていない
 // 入れるかどうかを選べる組。skip の各ビットが立っている組は書かない
 enum { G_DESK=1, G_FONT=2, G_WIN=4, G_LINUX=8, G_BOOT=128 };   // BOOT: インストール用の起動部分 (ディスクの中には入れない)

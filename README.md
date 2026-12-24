@@ -25,16 +25,26 @@ Linux の実行ファイルと、Windows のコンソールアプリ (.exe) を�
 | VirtualBox で起動 | `vbox.bat` をダブルクリック（初回は VM「Lamella」を作る） |
 | 終了 | OS の中で `poweroff`。変えたファイルは数秒で自動的にディスクに残るが、最後の数秒分も確実に残すにはこれを使う |
 | デスクトップを開く | `desktop`（大きさを決めるなら `desktop 1280x800`）。左下のロゴ → Back to console で文字画面に戻る |
+| 起動したら何を開くか決める | `startup desktop` か `startup shell`、または Settings の Startup。起動画面で Esc を押すと、その回だけシェル |
 | コマンド一覧 | `help` |
 | Linux アプリを試す | `busybox vi memo.txt`（BusyBox を入れてビルドしたとき） |
 | Windows アプリを試す | `/windows/hello.exe` |
 | 自分の .exe を入れる | `win/samples/` に C / C++ のソースを置いて `python build.py` |
-| 解像度を変える | VirtualBox と virtio-gpu ではウィンドウの大きさに自動で合う。手動なら `display 1024x768`（文字画面へは再起動で戻る） |
+| 解像度を変える | VirtualBox と virtio-gpu ではウィンドウの大きさに自動で合い、次に開くときも同じ大きさになる。手動なら `display 1024x768`、窓に合わせ直すなら `display auto` か Settings の Fit the window（文字画面へは再起動で戻る） |
 | インストール用の ISO を作る | `python build.py --iso`（`build/lamella-<版>.iso`） |
 | 作り直す | `python build.py`（変えたファイルは引き継ぐ。`--clean` で初期化） |
 
 必要なもの: Windows、Python 3、MinGW-w64 gcc（MSYS2 の `C:/msys64/mingw64`。別の場所なら環境変数 `MINGW` に bin の場所を書く）。
 動かすには QEMU（ふつうにインストールするか `tools/qemu/` に置く）か VirtualBox。最初に `python build.py` を実行する。
+
+## 起動画面
+
+起動の段階を、番号・時間・棒グラフ付きのツリーで表示します。終わった大きな段階は 1 行に閉じます。
+
+- 色は動いているもので分ける。桃は BIOS、青はブートローダー、紫はカーネル、青緑はプログラム、黄は動いている最中
+- 10 秒進まなければ、止まった段階・理由・関数の名前と QR コードを出す。番号の意味は [BOOT.md](BOOT.md)
+- 前の起動が途中で終わっていれば、次の起動で止まった段階を知らせる
+- `startup log` で前の起動の記録、`startup hold on` で起動画面を 3 秒残す
 
 ## ファイルの保存
 
@@ -146,6 +156,7 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 | `kernel/gfx.c` | 画面カード（VGA 文字、bochs-display、virtio-gpu）と差分描画 |
 | `kernel/vt.c` | 文字画面の中身（デスクトップの端末も同じコードを使う） |
 | `kernel/input.c` | `/dev/input`（キーボードとマウス） |
+| `kernel/splash.c` | 起動画面、段階の記録、固まったときの診断、QR コード |
 | `kernel/dev.c` | 端末、仮想端末、シリアル、キーボード（JIS / US）、ディスク |
 | `kernel/usb.c` | USB 3 コントローラー (xHCI) と USB メモリ |
 | `kernel/update.c` | OS 本体の 2 つの置き場所と起動の記録 |
@@ -169,6 +180,7 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 
 ```
 python build.py --test && python tests/run.py     # 互換性・負荷
+python tests/boot.py                              # 起動画面と、固まる・落ちる段階の診断 (要 Pillow・qrcode)
 python tests/persist.py                           # 保存・キーボード・エディタ
 python tests/disk.py                              # ディスク: 電源断、でたらめな操作、満杯、0.3 からの引っ越し
 python tests/utm.py                               # 画面カードごとの表示

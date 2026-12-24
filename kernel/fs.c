@@ -143,7 +143,7 @@ i64 sys_open(struct inode*base,const char*path,int fl,u32 mode){
   if(i->proc>=10&&(fl&3)){ iput(i); return -EACCES; }
   struct file*f=file_new(); if(!f){ iput(i); return -ENOMEM; } f->ino=i; f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC);
   if(i->proc>=10){ f->text=kmalloc(16384); int n=f->text?proc_text(i,f->text,16384):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
-  if(i->dev==DEV_DISK||i->dev==DEV_CHANGES){ f->text=kmalloc(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
+  if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kmalloc(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
   int e=0; if(i->type==T_FIFO) e=fifo_open(f); else if(i->dev==DEV_PTMX) e=ptmx_open(f); else if(i->dev==DEV_PTS) e=pts_open(f,fl&0400); else if(i->dev==DEV_INPUT){ e=in_start(); f->wr=!e; } else if(i->dev==DEV_TTY&&!tty_of(f)) e=-ENXIO; else if(i->dev==DEV_USB) e=usb_init(); else if(i->dev==DEV_USB0) e=usb_open(); else if(i->dev==DEV_HDB) e=hdb_find(); else if(i->dev==DEV_HDA) e=hda_find(); else if(i->dev==DEV_LIVE&&!(BOOT->flags&BF_LIVE)) e=-ENXIO;
   if(e){ file_put(f); return e; }
   int fd=fd_alloc(f,!!(fl&O_CLOEXEC)); if(fd<0) file_put(f); return fd;
@@ -209,7 +209,8 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   struct inode*i=f->ino; if(n>0x7ffff000) n=0x7ffff000;
   switch(i->dev){ case DEV_NULL: case DEV_ZERO: case DEV_RANDOM: return n; case DEV_FULL: return -ENOSPC; case DEV_PTMX: return ptmx_write(f->tty,u,n);
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_write(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
-  case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=con_mode(v[0],v[1]); return e?e:(i64)n; }
+  case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=strncmp(b,"auto",4)?0:gfx_hint(v,v+1); if(!e) e=con_mode(v[0],v[1]); return e?e:(i64)n; }   // auto: 窓の大きさに合わせる
+  case DEV_BOOTLOG: { char b[64]={0}; if(copy_from_user(b,u,MIN(n,63))) return -EFAULT; int e=boot_say(b); return e?e:(i64)n; }
   case DEV_BOOT: { char b[16]={0}; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; int e=boot_cmd(b); return e?e:(i64)n; }
   case DEV_SOCK: return sock_rw(f->sk,u,n,f->flags&O_NONBLOCK,1);
   case DEV_NET: { char b[96]={0}; if(copy_from_user(b,u,MIN(n,95))) return -EFAULT; int e=net_cmd(b); return e?e:(i64)n; } case DEV_RESOLV: case DEV_NETMON: case DEV_NETCON: case DEV_CHANGES: return -EACCES;
@@ -257,18 +258,18 @@ void put_file(const char*path,int type,u32 mode,const char*link){   // 参照は
   struct inode*i=inode_new(type,mode); if(!i) return; if(link){ i->link=kmalloc(strlen(link)+1); strcpy(i->link,link); i->size=strlen(link); } dir_add(d,name,i); iput(i);
 }
 static u64 oct(const u8*s,int n){ u64 v=0; for(;n--&&*s;s++) if(*s>='0'&&*s<='7') v=v*8+*s-'0'; return v; }
-void fs_load_tar(u8*t,u64 n,u32 lba){   // lba: ディスクのどこにあるか (0 ならメモリの t をそのまま使う)。中身は使うときに読む
+int fs_load_tar(u8*t,u64 n,u32 lba){ int cnt=0;   // lba: ディスクのどこにあるか (0 ならメモリの t をそのまま使う)。中身は使うときに読む
   for(u64 o=0;o+512<=n&&t[o];){ u8*h=t+o; u64 sz=oct(h+124,12); char nm[260]={0}; if(h[345]){ memcpy(nm,h+345,155); int l=strlen(nm); nm[l]='/'; memcpy(nm+l+1,h,100); } else memcpy(nm,h,100);
     char lk[101]={0}; memcpy(lk,h+157,100); u32 m=oct(h+100,8)&07777; struct inode*i;
-    if(h[156]=='5') put_file(nm,T_DIR,m,NULL); else if(h[156]=='2') put_file(nm,T_LNK,0777,lk);
+    cnt++; if(h[156]=='5') put_file(nm,T_DIR,m,NULL); else if(h[156]=='2') put_file(nm,T_LNK,0777,lk);
     else if(h[156]=='0'||!h[156]){ put_file(nm,T_REG,m,NULL); if(!namei(root,nm,0,&i)){ i->size=i->bsz=sz; i->base=1; if(lba) i->sys=lba+(o+512)/512; else i->mem=h+512; iput(i); } }
     o+=512+((sz+511)&~511ULL); }
-}
+  return cnt; }
 static void dev(const char*n,int k){ struct inode*d=mkdirs("dev"),*i=inode_new(T_CHR,0666); i->dev=k; dir_add(d,n,i); iput(i); }
 void pts_node(int n,int add){ char b[8]; ksnprintf(b,8,"%d",n); struct inode*d=mkdirs("dev/pts"); if(!add){ dir_del(d,b); return; } struct inode*i=inode_new(T_CHR,0620); i->dev=DEV_PTS; i->pid=n; dir_add(d,b,i); iput(i); }
 void fs_init(void){
   root=inode_new(T_DIR,0755); root->parent=root; root->nlink=1; mkdirs("tmp"); mkdirs("home"); mkdirs("etc"); mkdirs("bin");
-  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON); dev("disk",DEV_DISK); dev("changes",DEV_CHANGES);
+  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("bootlog",DEV_BOOTLOG); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON); dev("disk",DEV_DISK); dev("changes",DEV_CHANGES);
   struct inode*p=mkdirs("proc"); p->proc=1; p->vol=1; mkdirs("dev")->vol=1; mkdirs("dev/pts")->vol=1; mkdirs("tmp")->vol=1;
 }
 void fs_built(void){ building=0; }

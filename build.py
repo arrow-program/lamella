@@ -16,10 +16,31 @@ def package(kernel, initrd, note=""):
     """更新ファイル兼スロットの中身: 512 バイトの説明 + カーネル + ファイル一式 (kernel/update.c の struct uhdr と同じ並び)"""
     pad = lambda b: b + b"\0" * (-len(b) % 512); k, i = pad(kernel), pad(initrd); body = k + i; total = sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff
     h = bytearray(struct.pack("<8s6I32x16s256s", b"LAMUPD1", NUM, 1, len(k) // 512, len(i) // 512, len(initrd), total, VERSION.encode(), note.encode()[:255]).ljust(512, b"\0"))
-    struct.pack_into("<I", h, 404, 1)   # 読める保存の形 (kernel/disk.c)
+    struct.pack_into("<2I", h, 404, 1, 1)   # 読める保存の形 (kernel/disk.c)、起動画面に対応している (stage2 が見る)
     h[32:64] = hashlib.sha256(h + body).digest(); d = bytes(h) + body
     if k := os.environ.get("LAMELLA_KEY"): sys.path.insert(0, str(R / "tools")); import sign; h[336:400] = sign.sign(bytes.fromhex(pathlib.Path(k).read_text().strip()), sign.digest(d)); d = bytes(h) + body   # 配布用: 鍵ファイルで署名する
     return d
+
+def splash_cells():
+    """起動画面の最初の 1 枚 (80x25 のマス) と、時計の数字 (4x3 マスずつ)。ロゴは半分の高さの点で描く。形と配置は kernel/splash.c と同じ"""
+    def layer(x, y):
+        if x > 512: x, y = 1024 - x, 1024 - y
+        if x > 492: return 0
+        a = max(0, 507 - x)
+        return next((k + 1 for k in range(3) if a + 2 * abs(y - 352 - 160 * k) <= 320 and (not k or 10000 * (y - 352 - 160 * k) >= 480000 - 5612 * a)), 0)
+    def dot(i, j):
+        c = [layer(512 + (i + (s % 4 + .5) / 4 - 6.5) * 685 / 13, 512 + (j + (s // 4 + .5) / 4 - 6) * 685 / 12) for s in range(16)]; return 0 if c.count(0) > 8 else (0, 3, 2, 1)[max(1, 2, 3, key=c.count)]
+    half = lambda a, b, f=1: (0xdf | (a * f) << 8 | (b * f) << 12) if a and b else 0xdf | (a * f) << 8 if a else 0xdc | (b * f) << 8 if b else 0x720
+    s = [0x720] * 2000
+    def put(x, y, t, c):
+        for k, ch in enumerate(t): s[y * 80 + x + k] = ord(ch) | c << 8
+    for j in range(6):
+        for i in range(13): s[j * 80 + i] = half(dot(i, 2 * j), dot(i, 2 * j + 1))
+    for i in range(80): s[6 * 80 + i] = 0x8dc
+    s[3 * 80 + 68] = 0x3dc; put(15, 1, "Lamella", 15); put(15, 3, "Starting...", 8); put(15, 4, "Esc  open the shell", 8); put(0, 8, "F0 Firmware (BIOS)", 6); put(0, 9, "B0 Boot loader", 3)
+    D = "0110100110011001100101100010011000100010001001110110100100100100100011110110100100100001100101101001100111110001000100011111100011100001100101100111100011101001100101101111000100100010010001000110100101101001100101100110100101110001100101 10".replace(" ", "")
+    d = [half(3 * int(D[g * 24 + 2 * r * 4 + x]), 3 * int(D[g * 24 + (2 * r + 1) * 4 + x])) for g in range(10) for r in range(3) for x in range(4)]
+    return struct.pack("<2000H", *s), struct.pack("<120H", *d)
 
 def run(*a): 
     r = subprocess.run([str(x) for x in a], cwd=R)
@@ -56,11 +77,20 @@ def user(name, srcs, base=0x400000):
     run("ld", "-nostdlib", "--disable-dynamicbase", "--disable-high-entropy-va", "--image-base", hex(base), "-e", "_ustart", *objs, "-o", B / f"{name}.pe")
     pe2elf(B / f"{name}.pe", B / name); return B / name
 
+def symbols(pe):
+    """カーネルの関数の名前の表 (診断の画面で使う)。数、(番地、名前の場所) の並び、名前"""
+    S = sorted({int(l[0], 16) & 0xffffffff: l[2] for l in (x.split() for x in subprocess.run(["nm", str(pe)], capture_output=True, text=True).stdout.splitlines()) if len(l) == 3 and l[1] in "tT" and l[2][0] not in ".0123456789"}.items()); names = b""; t = struct.pack("<I", len(S))
+    for a, n in S: t += struct.pack("<II", a, 4 + 8 * len(S) + len(names)); names += n.split(".")[0][:30].encode() + b"\0"
+    return t + names
+
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
         o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
-    kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart")
+    (B / "ksyms.bin").write_bytes(struct.pack("<I", 0)); (B / "ksyms.S").write_text('.section .rdata,"dr"\n.balign 8\n.globl ksyms\nksyms: .incbin "build/ksyms.bin"\n'); objs.append(B / "k_syms.o")
+    for _ in range(2):   # 1 回目で関数の番地を知り、2 回目で名前の表を入れる (表は .text の後ろなので番地は変わらない)
+        run("gcc", "-c", B / "ksyms.S", "-o", B / "k_syms.o"); kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart"); s = symbols(B / "kernel.pe"); same = s == (B / "ksyms.bin").read_bytes(); (B / "ksyms.bin").write_bytes(s)
+    assert same or symbols(B / "kernel.pe") == s
     files = {}   # initrd の中身: パス -> (モード, バイト列) / リンク先文字列
     for f in sorted((R / "rootfs").rglob("*")):
         if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
@@ -102,6 +132,7 @@ def main():
                 else: i.mode, i.size = v[0], len(v[1]); tf.addfile(i, io.BytesIO(v[1]))
         return t.getvalue()
     initrd = tarball(files)
+    a, b = splash_cells(); (B / "splash.cel").write_bytes(a); (B / "digits.cel").write_bytes(b)
     for n in ("stage1", "stage2", "cdboot"): run("gcc", "-c", f"boot/{n}.S", "-o", B / f"{n}.o")
     (B / "flat.ld").write_text("SECTIONS { . = ORG; .text : { *(.text*) } /DISCARD/ : { *(*) } }")
     s1 = None

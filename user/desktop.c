@@ -135,20 +135,25 @@ static void key(int c,int m){
   if(t) send(t,(struct uev){EV_KEY,0,0,0,0,c,m}); }
 static void setsize(int w,int h){ sw=w; sh=h; scrn=MAX(w*48,65536/4); scr=realloc(scr,scrn*4); hills(); nd=0; damage((struct rect){0,0,w,h}); for(int i=0;i<nw;i++){ struct win*x=W[i]; if(x->max) place(x,snap(x->max)); else { x->x=MAX(40-x->w,MIN(x->x,w-40)); x->y=MAX(0,MIN(x->y,h-BAR-TH)); } } }
 
+static void sizes(char*b,int save){ i64 f=open("/etc/display",save?O_WR|O_CREAT|O_TRUNC|O_CLOEXEC:O_CLOEXEC,0644); if(!save) memset(b,0,16); if(f<0) return; if(save) write(f,b,strlen(b)); else read(f,b,15); close(f); }   // 最後の大きさを覚える
+static void say(const char*s){ i64 f=open("/dev/bootlog",O_WR|O_CLOEXEC,0); if(f<0) return; write(f,s,strlen(s)); close(f); }   // 起動画面の段階。起動が終わった後は何も起きない
 int main(int c,char**v){
   if(c>1&&(!strcmp(v[1],"--stat")||!strcmp(v[1],"--redraw"))){ // 試験用: 今までに画面へ写した画素数と回数、窓の数 / 全体を描き直す
     i64 f=open(GDIR"/server",O_WR|04000,0); if(f<0){ eprintf("desktop: not running\n"); return 1; } struct req r={v[1][2]=='s'?RQ_STAT:RQ_REDRAW}; if(v[1][2]!='s'){ write(f,&r,sizeof r); return 0; }
     unlink(GDIR"/stat"); write(f,&r,sizeof r); for(int i=0;i<100;i++){ u64 t[2]={0,10000000}; SC(35,t,0,0,0); i64 g=open(GDIR"/stat",0,0); if(g>=0){ char b[80]; i64 k=read(g,b,80); if(k>0){ outn(b,k); return 0; } close(g); } } return 1; }
-  disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; const char*want=c>1?v[1]:ioctl(disp,0x4c01,sz)<0?"800x600":NULL;
+  disp=open("/dev/display",O_RDWR|O_CLOEXEC,0); int sz[2]; char last[16]; const char*want=c>1?v[1]:NULL;   // 大きさ: 指定、今の画面、窓、前回、800x600 の順
+  if(!want&&ioctl(disp,0x4c01,sz)<0&&write(disp,"auto",4)<0&&((sizes(last,0),!last[0])||write(disp,last,strlen(last))<0)) want="800x600";
   if(want&&write(disp,want,strlen(want))<0){ eprintf("desktop: this display cannot show graphics (%s)\nUse a VGA, bochs-display, virtio-gpu or VirtualBox display.\n",want); return 1; } if(ioctl(disp,0x4c01,sz)<0) return 1;
   inf=open("/dev/input",04000|O_CLOEXEC,0); if(inf<0){ eprintf("desktop: already running\n"); return 1; }
-  g_init(); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; setsize(sz[0],sz[1]); { char*a[]={"update","--notify",NULL}; run(a); }   // 刺さったままの USB メモリも見る
-  while(!quit){
+  say("step 2 P4 Fonts"); g_init(); say("step 2 P5 Server"); mkdir(GDIR,0700); unlink(GDIR"/server"); SC(133,GDIR"/server",010600,0,0); srv=open(GDIR"/server",O_RDWR|04000|O_CLOEXEC,0); if(srv<0){ eprintf("desktop: %s\n",errstr(srv)); return 1; } sigset(13,(void*)1); mx=sz[0]/2; my=sz[1]/2; say("step 2 P6 Wallpaper"); { char b[32]; snprintf(b,32,"note %dx%d",sz[0],sz[1]); say(b); } setsize(sz[0],sz[1]); say("step 2 P7 Icons"); { struct surf s={scr,24,0,0,{0,0,24,24}}; g_icon(&s,0,0,3,I_FILES); } { char*a[]={"update","--notify",NULL}; run(a); }   // 刺さったままの USB メモリも見る
+  { char b[32]={0}; i64 f=open("/etc/start",0,0); if(f>=0) read(f,b,31); if(!strncmp(b,"desktop",7)&&strstr(b,"hold")) say("wait 3000"); }
+  int newsz=0; while(!quit){
     paint(); struct pollfd p[MAXWIN+2]={{inf,1,0},{srv,1,0}}; int n=2; for(int i=0;i<nw;i++) p[n++]=(struct pollfd){W[i]->fd,0,0}; u64 t; SC(201,&t,0,0,0); SC(7,p,n,(60-t%60)*1000+50,0); int st; while(waitpid(-1,&st,1)>0);
     struct iev q[32]; i64 r; int ox=mx,oy=my; struct rect oc=curr();
     while((r=read(inf,q,sizeof q))>0) for(int i=0;i<r/(int)sizeof*q;i++){ struct iev*e=&q[i];
       if(e->type==IE_MOVE){ mx=e->x; my=e->y; moved(); } else if(e->type==IE_BTN){ if(e->btn&e->code){ if(!grab) press(e->code,e->mods); } else if(grab&&!(e->btn&7)){ struct win*g=grab; if(gm==2) fwd(g,EV_UP,e->code,e->mods); if(gm==1&&(mx!=gx||my!=gy)){ if(mx<=0) setmax(g,2); else if(mx>=sw-1) setmax(g,3); else if(my<=0) setmax(g,1); } grab=NULL; moved(); } }
-      else if(e->type==IE_WHEEL){ struct win*w=at(mx,my); if(w) fwd(w,EV_WHEEL,e->x,e->mods); } else if(e->type==IE_KEY) key(e->code,e->mods); else if(e->type==IE_SIZE) setsize(e->x,e->y); }
+      else if(e->type==IE_WHEEL){ struct win*w=at(mx,my); if(w) fwd(w,EV_WHEEL,e->x,e->mods); } else if(e->type==IE_KEY) key(e->code,e->mods); else if(e->type==IE_SIZE){ setsize(e->x,e->y); snprintf(last,16,"%dx%d\n",e->x,e->y); newsz=1; } }
+    if(newsz){ newsz=0; sizes(last,1); }
     if(ox!=mx||oy!=my){ damage(oc); damage(curr()); }
     struct req rq[16]; while((r=read(srv,rq,sizeof rq))>0) for(int i=0;i<r/(int)sizeof*rq;i++) request(&rq[i]);
     for(int i=2;i<n;i++) if(p[i].re&8) for(int k=0;k<nw;k++) if(W[k]->fd==p[i].fd){ if(grab==W[k]) grab=NULL; drop(W[k]); break; }

@@ -3,7 +3,6 @@
 struct task *current,*tasks; u64 ticks; int poll_chan; static int next_pid=1; static struct task *reap,*init_task;
 static u64 percpu[2]; static struct task boot_task;
 void switch_stack(u64*,u64); void ret_from_fork(void); void syscall_entry(void);
-#define KSTK 2     // 16KB
 void sched_init(void){
   current=&boot_task; boot_task.state=RUN; __asm__ volatile("fninit; fxsave (%0)"::"r"(FPU(&boot_task)):"memory");
   wrmsr(MSR_KGS,(u64)percpu); wrmsr(0xc0000081,0x08ULL<<32); wrmsr(0xc0000082,(u64)syscall_entry); wrmsr(0xc0000084,0x47700);  // IF,DF,TF,AC,NT 等を落とす
@@ -229,5 +228,5 @@ void start_init(void){
   t->files=kmalloc(sizeof*t->files); t->files->refs=1; t->files->cwd=iget(root); t->files->umask=022; t->sig=kmalloc(sizeof*t->sig); t->sig->refs=1; current=t; percpu[0]=t->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
   for(int i=0;i<3;i++) if(sys_open(root,"/dev/console",2,0)!=i) panic("no console");
   struct regs*r=(void*)(percpu[0]-sizeof*r); int e=do_execve(r,"/bin/init",0,0); if(e) panic("cannot start /bin/init: error %d",-e);
-  u64*sp=(u64*)r; *--sp=(u64)ret_from_fork; sp-=8; static u64 junk; switch_stack(&junk,(u64)sp);
+  u64*sp=(u64*)r; *--sp=(u64)ret_from_fork; sp-=8; static u64 junk; __asm__ volatile("cli"); boot_irq=0; outb(0x21,0xe8); switch_stack(&junk,(u64)sp);
 }

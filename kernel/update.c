@@ -9,7 +9,7 @@ static int ctl_put(struct ctl*c,int k){ u8*b=kmalloc(512); if(!b) return -ENOMEM
 int slot_rw(u32 lba,void*b,u32 n,int wr){ if(!usable()) return -ENODEV; if(lba>=BOOT->slot_secs||n>BOOT->slot_secs-lba) return -ENOSPC; return disk_rw(BOOT->slot_lba[BOOT->slot^1]+lba,b,n,wr); }
 static int other(struct uhdr*h){ int e=slot_rw(0,h,1,0); return e?e:memcmp(h->magic,"LAMUPD1",8)||h->proto!=1?-ENOENT:0; }
 int boot_info(char*b,int n){
-  struct uhdr*h=kmalloc(512); if(!h) return 0; int f=BOOT->flags,k=ksnprintf(b,n,"slot %d\nskip %u\nstate %s\nthis %u %s\n",BOOT->slot,BOOTHDR->skip,f&BF_LIVE?"live":!usable()?"fixed":f&BF_TRIAL?"trial":f&BF_ONCE?"once":f&BF_FELL?"fellback":"ok",BOOTHDR->build,BOOTHDR->ver);
+  struct uhdr*h=kmalloc(512); if(!h) return 0; int f=BOOT->flags,k=ksnprintf(b,n,"slot %d\nskip %u\nstate %s\nthis %u %s\n",BOOT->slot,BOOTHDR->skip,f&BF_LIVE?"live":!usable()?"fixed":f&BF_TRIAL?"trial":f&BF_ONCE?"once":f&BF_FELL?"fellback":"ok",BOOTHDR->build,BOOTHDR->ver); if(f&BF_ESC) k+=ksnprintf(b+k,n-k,"esc\n");
   if(!other(h)){ h->ver[15]=0; k+=ksnprintf(b+k,n-k,"other %u %s\n%s",h->build,h->ver,h->fs?"":"oldfs\n"); } kfree(h); return k; }
 int boot_cmd(const char*s){
   if(!usable()) return -ENODEV; if(!strncmp(s,"confirm",7)) fs_confirm(); struct ctl c; int k=ctl_get(&c); if(k<0) return k;

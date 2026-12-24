@@ -21,7 +21,7 @@ enum { EPERM=1, ENOENT=2, ESRCH=3, EINTR=4, EIO=5, ENXIO=6, E2BIG=7, ENOEXEC=8, 
   ELOOP=40, ENOTSOCK=88, EDESTADDRREQ=89, EMSGSIZE=90, EPROTONOSUPPORT=93, EOPNOTSUPP=95, EAFNOSUPPORT=97, EADDRINUSE=98, EADDRNOTAVAIL=99, ENETDOWN=100, ENETUNREACH=101,
   ECONNRESET=104, EISCONN=106, ENOTCONN=107, ETIMEDOUT=110, ECONNREFUSED=111, EALREADY=114, EINPROGRESS=115, ERESTART=512 };
 
-enum { SIGHUP=1, SIGINT=2, SIGQUIT=3, SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGSEGV=11, SIGPIPE=13,
+enum { SIGHUP=1, SIGINT=2, SIGQUIT=3, SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGUSR1=10, SIGSEGV=11, SIGPIPE=13,
   SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGCONT=18, SIGSTOP=19, SIGTSTP=20, SIGTTIN=21, SIGTTOU=22, SIGURG=23, SIGWINCH=28 };
 #define SIGBIT(s) (1ULL << ((s)-1))
 
@@ -43,7 +43,7 @@ static inline void setcr3(u64 v){ __asm__ volatile("mov %0,%%cr3"::"r"(v):"memor
 void *memset(void*,int,u64); void *memcpy(void*,const void*,u64); void *memmove(void*,const void*,u64);
 int memcmp(const void*,const void*,u64); u64 strlen(const char*); int strcmp(const char*,const char*);
 int strncmp(const char*,const char*,u64); char *strcpy(char*,const char*);
-int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
+int vfmt(char*, int, const char*, __builtin_va_list); int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
 
 // ---- mm.c ----
 struct page { u32 ref; u8 order, free, slab, priv; };   // priv: 書き込みで複製する約束で、プログラムへそのまま見せたことがある
@@ -70,7 +70,7 @@ int zero_user(u64, u64);
 
 // ---- fs.c ----
 enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
-enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG };
 struct dentry { struct dentry *next; struct inode *ino; u64 seq; u8 sys; char name[]; };   // sys: OS 本体に入っていた名前
 struct ext { u32 at, blk, n; }; struct gone { struct gone *next; char name[]; };   // ファイルの at ページ目から n ページが、ブロック blk から / 消した OS のファイル名
 struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
@@ -82,7 +82,7 @@ struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u
 #define NFD 256
 struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
 extern struct inode *root;
-void fs_init(void); void fs_load_tar(u8*, u64, u32 lba); void fs_built(void);
+void fs_init(void); int fs_load_tar(u8*, u64, u32 lba); void fs_built(void);
 struct inode *inode_new(int type, u32 mode); void iput(struct inode*); struct inode *iget(struct inode*);
 int namei(struct inode *base, const char *path, int follow, struct inode **out);
 int nameip(struct inode *base, const char *path, struct inode **parent, char *last);
@@ -108,6 +108,7 @@ struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, cod
   u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
   u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
   u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen; u8 fpu[512+16]; };
+#define KSTK 2     // プロセスごとのカーネルスタック: 16KB
 extern struct task *current, *tasks; extern u64 ticks;
 #define FPU(t) ((void*)(((u64)(t)->fpu + 15) & ~15ULL))
 void sched_init(void); void schedule(void); int sleep_on(void *chan, u64 deadline); void wakeup(void*); int wakeup_n(void*, int);
@@ -120,12 +121,15 @@ i64 sig_return(struct regs*); struct task *find_task(int); i64 do_kill(int,int);
 u64 now_ns(void); u64 wall_ns(void); void time_init(void);
 
 // ---- gfx.c ----
+struct gfx { u32 *fb; int w, h; }; int gfx_get(struct gfx*); void gfx_push(int x, int y, int w, int h); const u8 *gfx_glyph(int c);   // gfx_get: 1=点で描ける 0=文字画面 -1=画面なし
+extern int splash_on; void splash_start(u64 mem); void splash_redraw(void); void splash_tick(void); void splash_end(void); void splash_key(void); int boot_say(const char*); int boot_log(char*, int); extern int boot_irq; void boot_early(const char*); void boot_mark_on(void); void boot_alive(void); void boot_tick(struct regs*); void boot_stop(struct regs*, u64 sp, const char*msg);   // splash.c
+void step(int depth, const char *name); void step_note(const char*, ...); void step_bg(const char *name); void step_done(const char *name, const char *info); u64 tsc_khz(void); u64 tsc_us(u64 d); int tsc_ok(void);   // 起動の段階
 void gfx_init(void); void con_flush(int cur, int force); int con_pending(void);
-int gfx_mode(int w, int h); int gfx_want(int *w, int *h); int gfx_info(char*, int);
+int gfx_mode(int w, int h); int gfx_want(int *w, int *h); int gfx_hint(int *w, int *h); int gfx_info(char*, int);
 void gfx_size(int *w, int *h); i64 gfx_ioctl(u64, u64); void gfx_redraw(void); int vbox_mouse_on(int on); int vbox_mouse(u32 *x, u32 *y, int force);
 
 // ---- dev.c ----
-void con_tick(void); int con_mode(int, int); void con_redraw(void);
+void con_tick(void); int disk_dma(void); extern int disk_busy; int ser_key(void); void ser_puts(const char*); void fs_req_safe(void); int con_mode(int, int); void con_redraw(void);
 struct termios { u32 i,o,c,l; u8 line,cc[19]; };
 // 端末 1 つ分。id 0 = 画面とシリアル、1 以上 = 仮想端末 (out に溜めた出力を /dev/ptmx 側が読む)
 struct tty { int id, refs, slaves, opened, dead, fgpg; u16 winr, winc; struct termios tio; u16 rb[4096]; u32 rr, rw; int lines, ln; u8 lb[1024]; u8 *out; u32 or, ow; };
@@ -140,8 +144,8 @@ void con_init(void); void con_write(const char*, u64); void tty_input(int c); i6
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
 int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=確実に書く 2=あとで disk_flush */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
 struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs; };
-enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8 };   // 試し起動 / Shift で 1 回だけ / 新しい版が動かず戻った
-struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs; u8 pad[104]; };   // skip: 入れなかった組 (user/upd.h) fs: 読める保存の形 (0=0.3 まで 1=kernel/disk.c)
+enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8, BF_ESC=16 };   // 試し起動 / Shift で 1 回だけ / 新しい版が動かず戻った / CD などから / 起動画面で Esc
+struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs, splash, test; u8 pad[96]; };   // skip: 入れなかった組 (user/upd.h) fs: 読める保存の形 (0=0.3 まで 1=kernel/disk.c) splash: 起動画面に対応 test: 試験用
 // 更新ファイルとスロットの先頭
 #define BOOTHDR ((struct uhdr*)P2V(0x5200))
 #define BOOT ((struct bootinfo*)P2V(0x5000))

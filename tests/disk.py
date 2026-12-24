@@ -123,7 +123,7 @@ def big():
 
 def full():
     b = Box("いっぱいになったら"); v = b.up(); v.run("echo keep > /home/k; sync"); r = v.run("seq 1 9000000 > /home/f; echo $?; ls -l /home/f", 60); b.ok("書き込みが断られる", "space" in r.lower(), r.replace("\n", " | ")[:160])
-    b.ok("ほかは無事", v.run("cat /home/k; sync; echo $?") == "keep\n0"); r = v.run("echo x > /home/g; cat /home/g"); s = b.state(); b.ok("状態", s["state"] == "ok", s); v.run("rm /home/f; seq 1 3000000 > /home/h; sync", 40); b.ok("消せばまた書ける", v.run("tail -n 1 /home/h") == "3000000"); b.ok("/tmp は使える", v.run("echo t > /tmp/t; cat /tmp/t") == "t"); b.halt(); b.tree(); v = b.up(); b.ok("再起動後", v.run("cat /home/k; tail -n 1 /home/h") == "keep\n3000000"); return b
+    q = v.run("cat /home/k; sync; echo $?"); b.ok("ほかは無事", q.split() == ["keep", "0"], q); r = v.run("echo x > /home/g; cat /home/g"); s = b.state(); b.ok("状態", s["state"] == "ok", s); v.run("rm /home/f; seq 1 3000000 > /home/h; sync", 40); b.ok("消せばまた書ける", v.run("tail -n 1 /home/h") == "3000000"); b.ok("/tmp は使える", v.run("echo t > /tmp/t; cat /tmp/t") == "t"); b.halt(); b.tree(); v = b.up(); b.ok("再起動後", v.run("cat /home/k; tail -n 1 /home/h") == "keep\n3000000"); return b
 
 def safe():
     """OS のファイルを壊しても戻れるか"""

@@ -76,19 +76,22 @@ static u32 vev; static void vmm_events(void){ if(!vmm_mem||!vmm_mem[8]) return; 
 // マウスの位置を窓の中の絶対座標でもらう (0..65535)
 int vbox_mouse_on(int on){ if(!vmm_mem) return 0; vmm[6]=on?0x11:0; vmm[7]=vmm[8]=0; return !vmm_req(2,12); }
 int vbox_mouse(u32*x,u32*y,int force){ vmm_events(); if(!(vev&0x200)&&!force) return 0; vev&=~0x200u; vmm[6]=vmm[7]=vmm[8]=0; if(vmm_req(1,12)||!(vmm[6]&2)) return 0; *x=vmm[7]; *y=vmm[8]; return 1; }
+static int hw,hh; static int hint(u32 x,u32 y){ if(x<64||y<64||x>16384||y>16384) return 0; u64 lim=vmm_mem?vram:MAXW*MAXH*4; while(x>MAXW||y>MAXH||(u64)x*y*4>lim) x=x*15/16,y=y*15/16; hw=MAX(x,320)&~7u; hh=MAX(y,200); return 1; }   // 出せる大きさに直して覚える
 // 望まれている大きさが変わっていたら 1 を返す
 int gfx_want(int*w,int*h){
   u32 x=0,y=0;
   if(vmm_mem){ vmm_events(); if(!(vev&4)) return 0; vev&=~4u; vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(vmm_req(51,16)) return 0; x=vmm[6]; y=vmm[7]; }
   else if(vcfg&&!(ticks&7)&&(vcfg[0]&1)){ vcfg[1]=1; struct vh*q=(void*)VREQ; memset(q,0,24); q->type=0x100; if(vcmd(q,24,VANS,408)) return 0; u32*r=(u32*)(VANS+24); if(!r[4]) return 0; x=r[2]; y=r[3]; }
-  if(x<64||y<64||x>16384||y>16384) return 0; u64 lim=vmm_mem?vram:MAXW*MAXH*4; while(x>MAXW||y>MAXH||(u64)x*y*4>lim) x=x*15/16,y=y*15/16; x=MAX(x,320)&~7u; y=MAX(y,200); if(mode!=TEXT&&x==(u32)W&&y==(u32)H) return 0; *w=x; *h=y; return 1; }
+  if(!hint(x,y)||(mode!=TEXT&&hw==W&&hh==H)) return 0; *w=hw; *h=hh; return 1; }
+// 今の窓の大きさ。VirtualBox は、同じ大きさを 2 度は知らせず、最大化したまま起動したときも知らせないので、最後に聞いたものを覚えておく
+int gfx_hint(int*w,int*h){ if(vmm_mem){ vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(!vmm_req(51,16)) hint(vmm[6],vmm[7]); } *w=hw; *h=hh; return hw?0:-ENXIO; }
 
 // ---- 描画 ----
 static void drawcell(int i,u16 c,int cur){
   u32 fg=pal[c>>8&15],bg=pal[c>>12&7]; int ch=c&255; static const u8 none[16]; const u8*g=ch>=33&&ch<127?glyph[ch-32]:none; u64 t[4]={bg|(u64)bg<<32,bg|(u64)fg<<32,fg|(u64)bg<<32,fg|(u64)fg<<32};
   u64*p=(u64*)(fb+(u64)(i/cols*16)*W+i%cols*8); for(int y=0;y<16;y++,p=(u64*)((u32*)p+W)){ int b=cur&&y>=14?255:g[y]; p[0]=t[b>>6]; p[1]=t[b>>4&3]; p[2]=t[b>>2&3]; p[3]=t[b&3]; } }
 void con_flush(int cur,int force){
-  if(in_open) return;
+  if(in_open||splash_on) return;
   if(!force&&ticks-last<2&&ticks){ pending=1; return; } last=ticks; pending=0; if(mode==NONE) return; int n=cols*rows;
   if(mode==TEXT){ u16*v=(u16*)(PHYS+0xb8000); for(int i=0;i<n;i++) if(cells[i]!=shown[i]) v[i]=(shown[i]=cells[i])&0x7fff; if(cur!=curshown){ outb(0x3d4,14); outb(0x3d5,cur>>8); outb(0x3d4,15); outb(0x3d5,cur); curshown=cur; } return; }
   int x0=cols,x1=-1,y0=rows,y1=-1;
@@ -100,13 +103,14 @@ static int setmode(int m,int w,int h){
   mode=m; W=w; H=h; memset(fb,0,(u64)w*h*4); if(m==VGPU) vgpu_push(0,0,w,h); return 0; }
 int gfx_mode(int w,int h){ if(w<320||h<200||w>MAXW||h>MAXH||(w&7)) return -EINVAL; return setmode(vg_dev!=~0u?VGPU:BOCHS,w,h); }
 void gfx_size(int*w,int*h){ int g=mode==BOCHS||mode==VGPU; *w=g?W:0; *h=g?H:0; }
+int gfx_get(struct gfx*g){ g->fb=fb; g->w=W; g->h=H; return mode==TEXT?0:mode==NONE?-1:1; } void gfx_push(int x,int y,int w,int h){ if(mode==VGPU&&w>0&&h>0) vgpu_push(x,y,w,h); } const u8*gfx_glyph(int c){ return glyph[c>32&&c<127?c-32:0]; }
 void gfx_redraw(void){ if(mode==BOCHS||mode==VGPU){ memset(fb,0,(u64)W*H*4); if(mode==VGPU) vgpu_push(0,0,W,H); } memset(shown,0,(u64)cols*rows*2); curshown=-1; }
-// /dev/display の ioctl。0x4c01: 大きさ、0x4c02: 四角形を画面へ写す
+// /dev/display の ioctl。0x4c01: 大きさ、0x4c02: 四角形を画面へ写す、0x4c03: 窓の大きさ
 i64 gfx_ioctl(u64 c,u64 u){
-  int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; if(c==0x4c01){ int v[2]={w,h}; return copy_to_user(u,v,8); } if(c!=0x4c02) return -ENOTTY;
+  int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; if(c==0x4c01){ int v[2]={w,h}; return copy_to_user(u,v,8); } if(c==0x4c03){ int v[2]; int e=gfx_hint(v,v+1); return e?e:copy_to_user(u,v,8); } if(c!=0x4c02) return -ENOTTY;
   struct { u64 buf; int stride,x,y,w,h,pad; } b; if(copy_from_user(&b,u,sizeof b)) return -EFAULT; if(b.x<0||b.y<0||b.w<=0||b.h<=0||b.stride<b.w||b.x>=w||b.y>=h) return -EINVAL; b.w=MIN(b.w,w-b.x); b.h=MIN(b.h,h-b.y);
   for(int y=0;y<b.h;y++) if(copy_from_user(fb+(u64)(b.y+y)*W+b.x,b.buf+(u64)y*b.stride*4,b.w*4)) return -EFAULT;
-  if(mode==VGPU) vgpu_push(b.x,b.y,b.w,b.h); return 0; }
+  if(mode==VGPU) vgpu_push(b.x,b.y,b.w,b.h); if(splash_on) splash_end(); return 0; }
 int gfx_info(char*b,int n){ const char*nm[]={"vga-text",vbox_dev!=~0u?"vbox":"bochs-display","virtio-gpu","none"}; return mode==TEXT||mode==NONE?ksnprintf(b,n,"%s %dx%d chars\n",nm[mode],cols,rows):ksnprintf(b,n,"%s %dx%d (%dx%d chars)\n",nm[mode],W,H,cols,rows); }
 void gfx_init(void){
   for(int c=0;c<95;c++) for(int x=0;x<5;x++) for(int y=0;y<8;y++) if(font5[c][x]>>y&1) glyph[c][y*2]|=0x40>>x,glyph[c][y*2+1]|=0x40>>x;

@@ -251,6 +251,7 @@ static void begin(void){   // 初めて使うディスク、または前の版�
   if(fs_commit()||fs_commit()){ F.on=0; F.state=S_FULL; F.nd=0; kprintf("disk: /home could not be moved to the new format. The old copy is kept.\nMake /home smaller, then type: sync\n"); return; }
   F.state=S_OK; set_part(); sandbox(); }
 static void req_put(u32 tries,u32 want){ memset(F.bb,0,512); struct req*q=(void*)F.bb; memcpy(q->magic,"LAMREQ1",8); q->tries=tries; q->want=want; disk_rw(REQ,q,1,1); }
+void fs_req_safe(void){ if(F.bb) req_put(0,2); }
 int fs_boot_disk(void){   // 起動したスロットを IDE から読めるか。読めれば OS のファイルはメモリに置かずに済む
   F.bb=kmalloc(CHUNK); if(!F.bb) panic("memory too small"); if(BOOT->flags&BF_LIVE){ F.state=S_LIVE; return 0; }
   if(hda_find()||disk_rw(BOOT->slot_lba[BOOT->slot],F.bb,1,0)||memcmp(F.bb,BOOTHDR,512)){ kprintf("disk: no IDE disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }

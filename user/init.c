@@ -1,12 +1,16 @@
-// 最初のプロセス。/etc/rc があれば実行し、対話シェルを立て直し続ける
+// 最初のプロセス。/etc/rc があれば実行し、決めた方 (/etc/start: desktop か shell) を開く。シェルは終わっても立て直し続ける
 #include "ulib.h"
+static char*env[]={"PATH=/bin:/linux","HOME=/home","TERM=linux","USER=root","PS1=","SHELL=/bin/sh",NULL};
+static void say(const char*s){ i64 f=open("/dev/bootlog",O_WR,0); if(f<0) return; write(f,s,strlen(s)); close(f); }   // 起動画面の段階
+static int has(const char*f,const char*w){ char b[256]={0}; i64 h=open(f,0,0); if(h<0) return 0; read(h,b,255); close(h); return strstr(b,w)!=NULL; }
+static i64 run(const char*p,char**a){ i64 k=fork(); if(!k){ SC(112,0,0,0,0); int pg=getpid(); ioctl(0,0x540e,0); ioctl(0,0x5410,&pg); execve(p,a,env); exit(127); } return k; }
+static int esc(void){ return has("/dev/boot","\nesc"); } static void nop(int s){}
+static int wait_(i64 p,int up){ int s; i64 r; while((r=waitpid(-1,&s,0))!=p){ if(r==-4&&up&&esc()) kill(p,9); else if(r<0&&r!=-4) return 0; } return s; }   // up: 起動中。Esc (SIGUSR1 が来る) なら待つのをやめて終わらせる
 int main(int c,char**v){
-  static char*env[]={"PATH=/bin:/linux","HOME=/home","TERM=linux","USER=root","PS1=","SHELL=/bin/sh",NULL};
-  chdir("/home"); i64 p; int st;
-  if((p=fork())==0){ char*a[]={"sh","/etc/rc",NULL}; execve("/bin/sh",a,env); exit(127); } SC(61,p,&st,0,0);
-  if(fork()==0){ char*a[]={"update","--watch",NULL}; execve("/bin/update",a,env); exit(127); }   // 試し起動の確定と、USB メモリの見張り
-  for(;;){
-    if((p=fork())==0){ SC(112,0,0,0,0); int pg=getpid(); ioctl(0,0x540e,0); ioctl(0,0x5410,&pg); char*a[]={"-sh",NULL}; execve("/bin/sh",a,env); exit(127); }
-    while(waitpid(-1,&st,0)!=p); printf("[shell ended, restarting]\n"); flush();
-  }
+  chdir("/home"); sigset(10,nop); int desk=has("/etc/start","desktop")&&!esc(),st; i64 p;
+  say("step 0 P0 Programs"); say("step 1 P1 /etc/rc"); if((p=fork())==0){ char*a[]={"sh","/etc/rc",NULL}; execve("/bin/sh",a,env); exit(127); } wait_(p,1);
+  say("step 1 P2 Update watcher"); say("note in background"); if(fork()==0){ char*a[]={"update","--watch",NULL}; execve("/bin/update",a,env); exit(127); }   // 試し起動の確定と、USB メモリの見張り
+  if(desk){ say("step 1 P3 Desktop"); char*a[]={"desktop",NULL}; if((st=wait_(run("/bin/desktop",a),1))) printf("The desktop stopped. You can use this shell. (To always start here, type: startup shell)\n"); flush(); }
+  else { say("step 1 P3 Shell"); if(has("/etc/start","hold")&&!esc()) say("wait 3000"); }
+  for(;;){ char*a[]={"-sh",NULL}; wait_(run("/bin/sh",a),0); printf("[shell ended, restarting]\n"); flush(); }
 }

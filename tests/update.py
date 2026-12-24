@@ -63,7 +63,7 @@ def crash(b):
         if not d: break
         v.out += d.decode(errors="replace")
     time.sleep(.5)
-    b.ok("自分で再起動する", v.p.poll() is not None and "Going back" in v.out, f"{time.time() - t:.0f} 秒" if "Going back" in v.out else v.out[-400:]); b.boot(); b.ok("前の版に戻る", b.st()[0] == OLD and b.st()[2] == "fellback", b.st())
+    b.ok("自分で再起動する", v.p.poll() is not None and ("Going back" in v.out or "previous version starts" in v.out), f"{time.time() - t:.0f} 秒" if ("Going back" in v.out or "previous version starts" in v.out) else v.out[-400:]); b.boot(); b.ok("前の版に戻る", b.st()[0] == OLD and b.st()[2] == "fellback", b.st())
 @group("壊れたもの")
 def damaged(b):
     x = bytearray(pack("9.4", 100)); x[len(x) // 2] ^= 1; v = b.boot(b.usb(bytes(x))); r = v.run("update -y", 40); b.ok("壊れたファイルは入れない", "damaged" in r and "not changed" in r); b.ok("今の版は無事", b.st() == (OLD, "-", "ok"), b.st())

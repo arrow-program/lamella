@@ -6,9 +6,10 @@ enum { ICRNL=0x100, INLCR=0x40, IGNCR=0x80, OPOST=1, ONLCR=4, ISIG=1, ICANON=2, 
 #define TIO0 {ICRNL,OPOST|ONLCR,0xbf,ISIG|ICANON|ECHO|ECHOE|ECHOK|ECHOCTL|IEXTEN,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22}}
 static struct tty con;
 static void vcur(void){ con_flush(cy*cols+cx,0); }
-void con_tick(void){ int w,h; in_tick(0); if(!(ticks&1)&&gfx_want(&w,&h)) con_mode(w,h); if(con_pending()) con_flush(cy*cols+cx,1); }
+void con_tick(void){ int w,h; in_tick(0); splash_tick(); if(!(ticks&1)&&gfx_want(&w,&h)) con_mode(w,h); if(con_pending()) con_flush(cy*cols+cx,1); }
 static int have_serial;
 static void sputc(u8 c){ if(!have_serial) return; for(int i=0;i<100000&&!(inb(COM+5)&0x20);i++); outb(COM,c); }
+int ser_key(void){ return have_serial&&(inb(COM+5)&1)?inb(COM):-1; } void ser_puts(const char*s){ while(*s) sputc(*s++); }
 static void conc(u8 c){ vputc(c); sputc(c); }
 void con_write(const char*s,u64 n){ while(n--){ if(*s=='\n') conc('\r'); conc(*s++); } vcur(); }
 void con_init(void){
@@ -17,7 +18,7 @@ void con_init(void){
   con.tio=(struct termios)TIO0; con.refs=1; gfx_init(); con.winr=rows; con.winc=cols; vcur();
 }
 // 画面の解像度を変える (/dev/display への書き込み)
-int con_mode(int w,int h){ int e=gfx_mode(w,h); if(e) return e; con.winr=rows; con.winc=cols; vcur(); if(con.fgpg) kill_group(con.fgpg,SIGWINCH); gfx_size(&w,&h); in_push(IE_SIZE,0,w,h); return 0; }
+int con_mode(int w,int h){ int e=gfx_mode(w,h); if(e) return e; con.winr=rows; con.winc=cols; splash_redraw(); vcur(); if(con.fgpg) kill_group(con.fgpg,SIGWINCH); gfx_size(&w,&h); in_push(IE_SIZE,0,w,h); return 0; }
 void con_redraw(void){ gfx_redraw(); con_flush(cy*cols+cx,1); }
 
 // ---- TTY ----
@@ -48,7 +49,7 @@ void tty_input(int c){ tinput(&con,c); }
 static int tready(struct tty*t){ return (t->tio.l&ICANON)?t->lines>0:t->rw!=t->rr; }
 int tty_poll(struct tty*t){ return t->dead?17:(!t->id||OUTSZ-(t->ow-t->or)>=1024?4:0)|(tready(t)?1:0); }
 i64 tty_read(struct tty*t,u64 u,u64 n,int nb){
-  if(!t->id) fs_good();
+  if(!t->id) fs_good(),splash_end();
   if(!n) return 0; struct termios*o=&t->tio;
   while(current->tty==t->id&&current->pgid!=t->fgpg&&t->fgpg){           // 裏で動くプロセスが読もうとしたら止める
     if(current->sig->a[SIGTTIN].handler==1||(current->blocked&SIGBIT(SIGTTIN))) return -EIO;
@@ -130,7 +131,7 @@ void kbd_irq(void){
     u8 c=inb(0x60); if(st&0x20){ mouse_byte(c); continue; } if(c==0xe0){ e0=1; continue; }
     int up=c&0x80,x=e0; c&=0x7f; e0=0; keyc=c;
     if(!x&&(c==0x2a||c==0x36)){ shift=!up; continue; } if(x&&c==0x2a) continue;
-    if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up) continue; if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,0,0); continue; }
+    if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up) continue; if(c==1&&splash_on){ splash_key(); continue; } if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,0,0); continue; }
     if(c==0x3a){ caps^=1; continue; }
     if(x||(c>=0x47&&c<=0x53)){
       switch(c){ case 0x48: keys("\033[A"); break; case 0x50: keys("\033[B"); break; case 0x4d: keys("\033[C"); break; case 0x4b: keys("\033[D"); break;
@@ -175,7 +176,7 @@ done:
   }
   return 0;
 }
-int disk_rw(u32 lba,void*buf,u32 n,int wr){ return ata_rw(0,lba,buf,n,wr); }
+int disk_busy; int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=ata_rw(0,lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
 int disk_flush(void){ outb(0x1f6,0xe0); if(ata_wait(0x1f0,0)) return -EIO; outb(0x1f7,0xe7); for(int i=0;i<4;i++) inb(0x3f6); return ata_wait(0x1f0,0); }
 static u32 ata_id(int u){   // 大きさ (セクタ数)。ディスクが無い、CD ドライブなどは 0
   u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
@@ -187,4 +188,6 @@ int hdb_find(void){ hdb_secs=0; for(int u=1;u<4&&!hdb_secs;u++) if((hdb_secs=ata
 int hda_find(void){ return (hda_secs=ata_id(0))?0:-ENXIO; } int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
 int hdb_read(u32 lba,void*b,u32 n){ int e=ata_rw(hdb,lba,b,n,0); outb(0x1f6,0xe0); for(int i=0;i<4;i++) inb(0x3f6); return e; }
 void poweroff(void){ outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
-void reboot(void){ for(int i=0;i<100000&&(inb(0x64)&2);i++); outb(0x64,0xfe); struct { u16 l; u64 b; } __attribute__((packed)) z={0,0}; __asm__ volatile("lidt %0; int3"::"m"(z)); for(;;); }
+int disk_dma(void){ return dma; }
+void reboot(void){ wrmsr(0x10,0);   // 時計を 0 に戻し、次の起動で BIOS の時間を測れるようにする
+  for(int i=0;i<100000&&(inb(0x64)&2);i++); outb(0x64,0xfe); struct { u16 l; u64 b; } __attribute__((packed)) z={0,0}; __asm__ volatile("lidt %0; int3"::"m"(z)); for(;;); }

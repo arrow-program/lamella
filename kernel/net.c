@@ -52,7 +52,7 @@ static void dhcp_tick(void){ if(on!=1||ticks<D.at) return; if(D.st==3){ dhcp_go(
 static void dhcp_in(u8*b,u32 n){
   if(n<244||b[0]!=2||g32(b+4)!=D.xid||memcmp(b+28,nic_mac,6)||g32(b+236)!=0x63825363) return; u32 m=0,g=0,d=0,s=0,l=3600,a=g32(b+16); int t=0;
   for(u32 i=240;i<n&&b[i]!=255;){ if(!b[i]){ i++; continue; } if(i+2>n||i+2+b[i+1]>n) return; int k=b[i],z=b[i+1]; u8*v=b+i+2; i+=2+z; if(k==53&&z==1) t=*v; if(z<4) continue; if(k==1) m=g32(v); if(k==3) g=g32(v); if(k==6) d=g32(v); if(k==54) s=g32(v); if(k==51) l=g32(v); }
-  if(t==2&&D.st==1&&a&&a!=~0u){ D.off=a; D.srv=s; dhcp_go(2); } else if(t==5&&(D.st==2||D.st==4)&&a&&a!=~0u){ ip=a; mask=m?m:0xffffff00; gw=g; dns=d; l=MIN(MAX(l,60),30*86400); D.st=3; D.at=ticks+(u64)l*HZ/2; D.end=ticks+(u64)l*HZ*7/8; arp_send(1,ip,NULL); } else if(t==6&&(D.st==2||D.st==4)){ dhcp_go(1); D.at=ticks+HZ; } }
+  if(t==2&&D.st==1&&a&&a!=~0u){ D.off=a; D.srv=s; dhcp_go(2); } else if(t==5&&(D.st==2||D.st==4)&&a&&a!=~0u){ ip=a; mask=m?m:0xffffff00; gw=g; dns=d; l=MIN(MAX(l,60),30*86400); D.st=3; D.at=ticks+(u64)l*HZ/2; D.end=ticks+(u64)l*HZ*7/8; arp_send(1,ip,NULL); { char b[20]; ksnprintf(b,20,"%u.%u.%u.%u",ip>>24,ip>>16&255,ip>>8&255,ip&255); step_done("Network address",b); } } else if(t==6&&(D.st==2||D.st==4)){ dhcp_go(1); D.at=ticks+HZ; } }
 
 // ---- TCP ----
 static void wake(struct sock*s){ wakeup(s); poll_wake(); }

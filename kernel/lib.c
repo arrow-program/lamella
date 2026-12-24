@@ -12,9 +12,9 @@ int strncmp(const char*a,const char*b,u64 n){ for(;n;n--,a++,b++){ if(*a!=*b) re
 char *strcpy(char*d,const char*s){ char*r=d; while((*d++=*s++)); return r; }
 
 // %d %u %x %s %c %p と幅指定・0埋め・l のみ
-static int vfmt(char*o,int max,const char*f,__builtin_va_list ap){
+int vfmt(char*o,int max,const char*f,__builtin_va_list ap){
   int n=0;
-#define PUT(c) do{ if(n<max-1) o[n]=(c); n++; }while(0)
+#define PUT(c) do{ char c_=(c); if(n<max-1) o[n]=c_; n++; }while(0)   // c は入りきらないときも必ず 1 回だけ計算する (*s++ などが渡る)
   for(;*f;f++){
     if(*f!='%'){ PUT(*f); continue; }
     int zero=0,w=0,l=0,neg=0; f++;
@@ -42,7 +42,8 @@ out: if(max>0) o[MIN(n,max-1)]=0;
 }
 int ksnprintf(char*o,int max,const char*f,...){ __builtin_va_list ap; __builtin_va_start(ap,f); int n=vfmt(o,max,f,ap); __builtin_va_end(ap); return n; }
 void kprintf(const char*f,...){ char b[512]; __builtin_va_list ap; __builtin_va_start(ap,f); int n=vfmt(b,sizeof b,f,ap); __builtin_va_end(ap); con_write(b,n); }
-void panic(const char*f,...){ in_open=0; char b[512]; __builtin_va_list ap; __builtin_va_start(ap,f); int n=vfmt(b,sizeof b,f,ap); __builtin_va_end(ap);
-  __asm__ volatile("cli"); con_write("\n\x1b[41;37mKERNEL PANIC: ",24); con_write(b,n); con_write("\x1b[0m\n",5); con_tick();
+struct regs*fault; void panic(const char*f,...){ char b[512]; __builtin_va_list ap; __builtin_va_start(ap,f); int n=vfmt(b,sizeof b,f,ap); __builtin_va_end(ap); __asm__ volatile("cli");
+  if(splash_on||boot_irq) boot_stop(fault,(u64)&n,b);   // 起動中なら診断の画面
+  in_open=0; con_write("\n\x1b[41;37mKERNEL PANIC: ",24); con_write(b,n); con_write("\x1b[0m\n",5); con_tick();
   if(BOOT->flags&BF_TRIAL){ con_write("The new version stopped. Going back to the previous one ...\n",60); con_tick(); u64 t=now_ns(); while(now_ns()-t<5000000000ULL); reboot(); }   // 試し起動なら元の版へ
   for(;;) __asm__ volatile("hlt"); }

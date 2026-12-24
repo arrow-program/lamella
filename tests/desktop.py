@@ -110,11 +110,11 @@ def text():
     """文字の描き方 3 種類と日本語。色の付いた画素の割合で、どの方式で描いたかを見分ける"""
     d = Desk(); c = d.c; v = d.v
     def look(name):   # About のページの値だけを切り出し、使われた色の数を返す
-        at(60, 310); im = d.shot(name); at(60, 70); return len(im.crop((X + 348, Y + 168, X + 640, Y + 214)).getcolors(1 << 20))
+        at(60, 350); im = d.shot(name); at(60, 70); return len(im.crop((X + 348, Y + 168, X + 640, Y + 214)).getcolors(1 << 20))
     try:
         v.run("mkdir /tmp/j; echo x > '/tmp/j/日本語のメモ.txt'; echo x > '/tmp/j/カタカナ ABC.txt'; echo x > /tmp/j/bad$(busybox printf '\\377\\376').txt; desktop >/tmp/desk.log 2>&1 &"); d.wait(lambda: d.stat()[2] == 0, 8)
         v.run("files /tmp/j & sleep 1; settings &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.8); X, Y = win(d.shot("w")); at = lambda x, y: (c.click(X + x, Y + y), time.sleep(.3)); px = lambda im, x, y: im.getpixel((X + x, Y + y)); conf = lambda: v.run("cat /home/.desktop"); show = lambda: v.run("grep -c . /home/.desktop")
-        for i, n in enumerate("Display Appearance Accessibility Keyboard Network Storage Update About".split()): at(60, 30 + i * 40); d.same(n)
+        for i, n in enumerate("Display Appearance Accessibility Keyboard Startup Network Storage Update About".split()): at(60, 30 + i * 40); d.same(n)
         at(140, 435); d.same("Advanced"); at(60, 70); sm = look("t-smooth"); at(492, 192); d.same("ClearType"); ct = look("t-clear"); at(268, 192); d.same("ドット文字"); dt = look("t-dots")
         d.ok("ドット文字: 2 色だけ", dt == 2, dt); d.ok("なめらか: 1 本の濃淡", 20 < sm <= 256, sm); d.ok("ClearType: 色ごとの濃さ", ct > sm * 2, ct)
         at(492, 192); d.ok("設定が残る", conf() == "text 2\ncolor 0\nsettings advanced"); at(140, 435)
@@ -132,8 +132,8 @@ def settings():
         at(60, 150); at(578, 83); d.ok("配列を US に", v.run("cat /dev/keymap") == "us"); d.keys("alt-f4"); time.sleep(.4); v.run("keymap us; settings keyboard & sleep 1"); k = d.shot("k"); X, Y = win(k); q = (px(k, 420, 83), px(k, 534, 83)); d.ok("開き直しても US が選択中", q == ((0x3a, 0x44, 0x59), (0x6e, 0xdc, 0xcd)), q); v.run("keymap jp"); at(60, 70); at(472, 83); d.same("青に戻す"); d.ok("   残る", conf() == "text 2\ncolor 0")
         # マウスを使わずに: Tab で Accessibility まで進んで開き、High contrast を入れて、切る
         at(60, 70); d.keys("tab"); d.keys("shift-tab"); d.keys("down"); d.keys("up"); d.keys("down"); time.sleep(.2); d.shot("kb"); d.same("キーで移る枠"); d.keys("ret"); time.sleep(.3); d.keys("right"); time.sleep(.2); d.shot("kb2"); d.same("   ページの中へ"); d.keys("spc"); time.sleep(.4); d.ok("キーだけで高コントラスト", "color 2" in conf(), conf()); d.keys("spc"); time.sleep(.3); d.ok("   もう一度で戻る", "color 0" in conf(), conf()); d.keys("left"); d.keys("up"); d.keys("ret"); time.sleep(.3); d.same("   左矢印でジャンルへ戻る"); d.keys("shift-tab"); d.same("   Shift+Tab")
-        at(60, 270); at(276, 130); d.wait(lambda: 0, 2); d.shot("set-online"); d.same("Check online (回線なし)")
-        at(140, 435); v.run("echo x > /etc/zz"); at(60, 230); at(304, 232); d.shot("set-sure"); d.ok("元に戻す前に聞く", "zz" in v.run("cat /dev/changes") and d.stat()[2] == 2); d.same("確かめの表示"); at(460, 232); d.same("やめる")
+        at(60, 190); at(480, 83); d.ok("Startup: デスクトップ", v.run("cat /etc/start") == "desktop"); d.shot("set-start"); at(576, 83); d.ok("   シェル", v.run("cat /etc/start") == "shell"); d.same("   表示"); v.run("rm /etc/start"); at(60, 310); at(276, 130); d.wait(lambda: 0, 2); d.shot("set-online"); d.same("Check online (回線なし)")
+        at(140, 435); v.run("echo x > /etc/zz"); at(60, 270); at(304, 232); d.shot("set-sure"); d.ok("元に戻す前に聞く", "zz" in v.run("cat /dev/changes") and d.stat()[2] == 2); d.same("確かめの表示"); at(460, 232); d.same("やめる")
         d.ok("記録に誤りなし", v.run("cat /tmp/desk.log") == "")
     except Exception as e: d.o.append(d.why(e))
     finally: d.v.close()

@@ -49,7 +49,7 @@ def group(n):
     return n, bad, o
 if __name__ == "__main__":
     names = [a for a in sys.argv[1:]] or list(G); tot = 0
-    with cf.ThreadPoolExecutor(4) as ex:
+    with cf.ThreadPoolExecutor(2) as ex:   # PC の負荷を抑える
         for n, bad, o in ex.map(group, names):
             print(f"== {n}: {len(o)-bad}/{len(G[n])} 成功"); tot += bad; print("\n".join(x for x in o if x.startswith("NG") or "結果" in x or "-v" in sys.argv))
     sys.exit(bool(tot))

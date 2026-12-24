@@ -55,8 +55,9 @@ static void save(int tx,int co,int big){ char b[128]; snprintf(b,128,"text %d\nc
 #define RX(w) (gw-32-(w))
 
 static int p_display(void){
-  static const char*sz[]={"800x600","1024x768","1280x720","1280x800","1600x900","1920x1080"}; int d[2]={0},re=0; i64 f=open("/dev/display",O_RDWR,0); ioctl(f,0x4c01,d); char now[24],b[80]; snprintf(now,24,"%dx%d",d[0],d[1]); snprintf(b,80,"Now %s. Choose the size that fits your screen.",now); int y=row(144,"Screen size",err[0]?err:b,err[0]?T.danger:T.dim),w=(gw-X0-64)/3;
-  for(int i=0;i<6;i++) if(button(X0+16+i%3*(w+8),y+58+i/3*40,w,sz[i],!strcmp(sz[i],now))){ i64 r=write(f,sz[i],strlen(sz[i])); if(r<0) snprintf(err,64,"%s is not available here.",sz[i]); else err[0]=0; re=1; } close(f);
+  static const char*sz[]={"800x600","1024x768","1280x720","1280x800","1600x900","1920x1080"}; int d[2]={0},re=0; i64 f=open("/dev/display",O_RDWR,0); ioctl(f,0x4c01,d); char now[24],b[80]; snprintf(now,24,"%dx%d",d[0],d[1]); int hs[2],fit=ioctl(f,0x4c03,hs)>=0; char hint[24]; snprintf(hint,24,"%dx%d",hs[0],hs[1]); snprintf(b,80,fit?"Now %s. Follows the window when you resize it.":"Now %s. Choose the size that fits your screen.",now); int y=row(fit?184:144,"Screen size",err[0]?err:b,err[0]?T.danger:T.dim),w=(gw-X0-64)/3;
+  for(int i=0;i<6;i++) if(button(X0+16+i%3*(w+8),y+58+i/3*40,w,sz[i],!strcmp(sz[i],now))){ i64 r=write(f,sz[i],strlen(sz[i])); if(r<0) snprintf(err,64,"%s is not available here.",sz[i]); else err[0]=0; re=1; }
+  if(fit&&button(X0+16,y+138,w,"Fit the window",!strcmp(hint,now))){ write(f,"auto",4); err[0]=0; re=1; } close(f);
   if(adv){ get("/dev/display",b,80); char*p=strchr(b,'\n'); if(p) *p=0; row(58,"Display driver",b,T.dim); } return re; }
 static int p_look(void){
   static const char*cl[]={"Blue","Teal"},*tm[]={"Dots","Smooth","ClearType"}; int y=row(58,"Color",g_theme==2?"High contrast is on.":"Windows and desktop.",T.dim); for(int i=0;i<2;i++) if(button(RX(204)+i*104,y+13,96,cl[i],g_theme==i)){ was=i; save(g_mode,i,g_big); }
@@ -72,6 +73,15 @@ static int p_net(void){
   if(!none&&button(RX(104),y+13,104,on?"Turn off":"Connect",!on)){ put("/dev/net",on?"off":"dhcp"); again=10; re=1; }
   y=row(58,"Traffic","See who this computer is talking to.",T.dim); if(button(RX(104),y+13,104,"Open",0)){ char*q[]={"network",NULL}; launch(q,NULL); }
   if(adv&&!none){ static const char*n[]={"Card","Hardware address","Gateway","Name server"},*k[]={"card ","mac ","gateway ","dns "}; y=row(126,"Details",NULL,0); for(int i=0;i<4;i++) value(y+35+i*21,n[i],word(b,k[i],v,40)); } return re; }
+static int p_start(void){
+  char b[32],t[80],w[24],m[3000]; get("/etc/start",b,32); int d=!strncmp(b,"desktop",7),h=!!strstr(b,"hold"),d0=d,h0=h,y=row(58,"Open first","What you see when Lamella starts.",T.dim); if(button(RX(204),y+13,96,"Desktop",d)) d=1; if(button(RX(100),y+13,100,"Shell",!d0)) d=0;
+  y=row(58,"Keep the start screen","Stay for 3 seconds, so you can read it.",T.dim); if(toggle(RX(88),y+16,h,T.card)) h=!h;
+  if(d!=d0||h!=h0){ i64 f=open("/etc/start",O_WR|O_CREAT|O_TRUNC,0644); if(f>=0){ int n=snprintf(b,32,"%s\n%s",d?"desktop":"shell",h?"hold\n":""); write(f,b,n); close(f); } }
+  get("/dev/bootlog",m,3000); int us=atoi(word(m,"ready ",w,24)),k=0; char*p=strchr(m,'\n'); for(char*q=p;q&&q[1];q=strchr(q+1,'\n')) if(q[1]=='0') k++;
+  snprintf(t,80,"Last start: %d.%02d seconds",us/1000000,us/10000%100); y=row(adv?60+k*21:58,t,adv?NULL:"Esc on the start screen opens the shell.",T.dim); if(!adv) return d!=d0||h!=h0; y+=35;
+  for(;p&&p[1];p=strchr(p+1,'\n')) if(p[1]=='0'){ char*a=p+3; i64 s=atoi(a); int e; a=strchr(a,' ')+1; e=atoi(a); a=strchr(a,' ')+3; int n=0; while(a[n]&&a[n]!='\t') n++; g_text(&G,X0+16,y,a,n,T.dim); snprintf(t,80,"%d.%03d",e/1000000,e/1000%1000); g_text(&G,X0+150,y,t,-1,T.text);   // 大きな段階だけを、いつ動いたかの棒と一緒に
+    if(s>=0&&us){ int W=gw-X0-32-200,x=MIN(s,us)*W/us; g_round(&G,X0+200+x,y+5,MAX((int)((i64)MIN(e,us-s)*W/us),6),8,3,T.acc); } y+=21; }
+  return d!=d0||h!=h0; }
 static int p_store(void){
   char b[300],w[24],t[120]; int re=0; get("/dev/disk",b,300); u64 tot=atoi(word(b,"total ",w,24)),fr=atoi(word(b,"free ",w,24)); int n=atoi(word(b,"changed ",w,24)),kept=atoi(word(b,"kept ",w,24)); word(b,"state ",w,24); int ok=!strcmp(w,"ok"),safe=!strcmp(w,"safe");
   int y=row(98,"Disk",ok?"Your files are saved by themselves.":safe?"Safe start. Nothing is saved until you restart.":!strcmp(w,"live")?"Running from the CD. Nothing is saved.":"Files are NOT saved. Type disk in a terminal.",ok?T.dim:T.danger); if(tot){ int W=gw-X0-48,u=W*(tot-fr)/tot; snprintf(t,120,"%d MB free of %d MB",(int)(fr>>10),(int)(tot>>10)); g_text(&G,X0+16,y+70,t,-1,T.text); g_round(&G,X0+16,y+56,W,10,5,T.field); if(u>0) g_round(&G,X0+16,y+56,MAX(u,10),10,5,fr*10<tot?T.danger:T.acc); }
@@ -95,7 +105,7 @@ static void glyph_(int x,int y,int k){
   if(k==-1){ g_round(&G,x,y+1,16,11,2,a); g_fill(&G,x+2,y+3,12,7,b); g_fill(&G,x+7,y+12,2,2,a); g_fill(&G,x+4,y+14,8,1,a); }
   if(k==-2){ g_round(&G,x,y,16,16,8,a); g_fill(&G,x+7,y+3,2,2,T.on); g_fill(&G,x+4,y+6,8,1,T.on); g_fill(&G,x+7,y+6,2,4,T.on); g_fill(&G,x+6,y+10,1,3,T.on); g_fill(&G,x+9,y+10,1,3,T.on); }
   if(k==-3){ g_round(&G,x,y+3,16,11,2,a); for(int i=0;i<8;i++) g_fill(&G,x+2+i%4*3+(i>3),y+5+i/4*3,2,2,T.on); g_fill(&G,x+5,y+11,6,1,T.on); } }
-static const struct { const char*n; int icon; int(*f)(void); } PG[]={{"Display",-1,p_display},{"Appearance",I_SET,p_look},{"Accessibility",-2,p_access},{"Keyboard",-3,p_keys},{"Network",I_NET,p_net},{"Storage",I_FILES,p_store},{"Update",I_RESTART,p_update},{"About",I_LOGO,p_about}}; enum { NPG=sizeof PG/sizeof*PG };
+static const struct { const char*n; int icon; int(*f)(void); } PG[]={{"Display",-1,p_display},{"Appearance",I_SET,p_look},{"Accessibility",-2,p_access},{"Keyboard",-3,p_keys},{"Startup",I_POWER,p_start},{"Network",I_NET,p_net},{"Storage",I_FILES,p_store},{"Update",I_RESTART,p_update},{"About",I_LOGO,p_about}}; enum { NPG=sizeof PG/sizeof*PG };
 int settings(int c,char**v){
   int pg=0; for(int i=0;c>1&&i<NPG;i++) if(!strcasecmp(v[1],PG[i].n)) pg=i; if(gui_open("Settings",660,460,I_SET)) return 1; struct uev e={0}; E=&e; char b[128]; get("/home/.desktop",b,128); adv=!!strstr(b,"settings advanced"); was=!!strstr(b,"was 1")||g_theme==1; upd_cur(&S.k); int looked=0;
   for(;;){
@@ -105,5 +115,5 @@ int settings(int c,char**v){
     for(int i=0;i<NPG;i++){ int y=12+i*40; int k=focus(8,y,SIDE-16,36,R_BTN,T.card); if(k||(e.type==EV_DOWN&&e.code==1&&inside(8,y,SIDE-16,36))) np=i; if(i==pg){ g_round(&G,8,y,SIDE-16,36,R_BTN,T.btn); g_round(&G,8,y+9,4,18,2,T.pri); } glyph_(22,y+10,PG[i].icon); g_text(&G,48,y+9,PG[i].n,-1,T.text); }
     g_fill(&G,16,gh-52,SIDE-32,1,T.line); g_text(&G,16,gh-34,"Advanced",-1,T.text); if(toggle(SIDE-92,gh-38,adv,T.card)) na=!adv;
     if(np!=pg||na!=adv){ if(na!=adv){ adv=na; save(g_mode,g_theme,g_big); } if(np!=pg) foc=np; pg=np; sure=0; err[0]=0; e.type=EV_NONE; continue; }
-    g_title(&G,X0,14,PG[pg].n,T.text); cy=54; int r=PG[pg].f(); nfoc=fi; if(r){ e.type=EV_NONE; continue; } present(&e); if(!looked&&pg==6){ looked=1; up_usb(); e.type=EV_NONE; continue; }
+    g_title(&G,X0,14,PG[pg].n,T.text); cy=54; int r=PG[pg].f(); nfoc=fi; if(r){ e.type=EV_NONE; continue; } present(&e); if(!looked&&pg==7){ looked=1; up_usb(); e.type=EV_NONE; continue; }
     int ms=again?400:-1; if(again) again--; do gui_wait(&e,-1,ms); while(e.type==EV_MOVE); } }

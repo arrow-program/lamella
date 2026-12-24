@@ -1,6 +1,6 @@
 // 例外・割り込み・タイマー・時計・起動
 #include "k.h"
-extern u64 isr_table[48]; extern char copy_user_insn[],copy_user_fail[]; i64 syscall(struct regs*);
+extern struct regs*fault; extern u64 isr_table[48]; extern char copy_user_insn[],copy_user_fail[]; i64 syscall(struct regs*);
 static u64 gdt[7]={0,0x00af9a000000ffffULL,0x00cf92000000ffffULL,0x00cff2000000ffffULL,0x00affa000000ffffULL,0,0};
 static struct { u16 lo,sel; u8 ist,type; u16 mid; u32 hi,z; } __attribute__((packed)) idt[256];
 static struct { u32 r; u64 rsp[3],r1,ist[7],r2; u16 r3,iomap; } __attribute__((packed)) tss;
@@ -16,16 +16,17 @@ void trap_init(void){
   outb(0x20,0x11); outb(0xa0,0x11); outb(0x21,32); outb(0xa1,40); outb(0x21,4); outb(0xa1,2); outb(0x21,1); outb(0xa1,1); outb(0x21,0xe8); outb(0xa1,0xff);  // timer, kbd, COM1
   u32 dv=1193182/HZ; outb(0x43,0x34); outb(0x40,dv); outb(0x40,dv>>8);
 }
-static u64 tsc0,khz=1000000,wall0;
+static u64 tsc0,khz=1000000,wall0; static int cal;
 static u8 cmos(int r){ outb(0x70,r); return inb(0x71); }
 void time_init(void){
   // PIT チャネル 2 で 50ms 測って TSC の速さを求める
-  outb(0x61,(inb(0x61)&~2)|1); outb(0x43,0xb0); u32 n=1193182/20; outb(0x42,n); outb(0x42,n>>8); u64 a=rdtsc(); while(!(inb(0x61)&0x20)); u64 b=rdtsc(); khz=(b-a)/50; if(!khz) khz=1; tsc0=b;
+  outb(0x61,(inb(0x61)&~2)|1); outb(0x43,0xb0); u32 n=1193182/20; outb(0x42,n); outb(0x42,n>>8); u64 a=rdtsc(); while(!(inb(0x61)&0x20)); u64 b=rdtsc(); khz=(b-a)/50; if(!khz) khz=1; tsc0=b; cal=1;
   while(cmos(10)&0x80); int s=cmos(0),m=cmos(2),h=cmos(4),d=cmos(7),mo=cmos(8),y=cmos(9);
 #define BCD(x) x=(x&15)+(x>>4)*10
   if(!(cmos(11)&4)){ BCD(s); BCD(m); BCD(h); BCD(d); BCD(mo); BCD(y); } y+=2000;
   if(mo<=2) y--,mo+=12; u64 days=365ULL*y+y/4-y/100+y/400+(153*(mo-3)+2)/5+d-719469; wall0=((days*24+h)*60+m)*60+s;
 }
+u64 tsc_khz(void){ return khz; } int tsc_ok(void){ return cal; } u64 tsc_us(u64 d){ return d/khz*1000+d%khz*1000/khz; }
 u64 now_ns(void){ u64 d=rdtsc()-tsc0; return d/khz*1000000+d%khz*1000000/khz; }
 i64 wall_adj; u64 wall_ns(void){ return wall0*1000000000ULL+now_ns()+wall_adj; }
 static void timer(struct regs*r){
@@ -38,16 +39,17 @@ static void timer(struct regs*r){
 void trap(struct regs*r){
   int u=r->cs&3;
   if(r->vec>=32){
+    if(boot_irq){ if(r->vec>=40) outb(0xa0,0x20); outb(0x20,0x20); if(r->vec==32){ ticks++; boot_tick(r); } return; }   // まだプロセスがない
     int irq=r->vec-32; if(irq==0) timer(r); else if(irq==1||irq==12) rand_mix(irq),kbd_irq(); else if(irq==4) serial_irq(); if(irq>=8) outb(0xa0,0x20); outb(0x20,0x20);
     if(!u) return; if(irq==0){ fs_tick(0); schedule(); } sig_deliver(r,0); return;
   }
   u64 cr2; __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
   if(r->vec==14){
-    if(cr2<UTOP&&current->mm&&(u||INCOPY(r))){ if(!mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16))){ if(u) sig_deliver(r,0); return; } }
+    if(cr2<UTOP&&current&&current->mm&&(u||INCOPY(r))){ if(!mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16))){ if(u) sig_deliver(r,0); return; } }
     if(!u&&INCOPY(r)){ r->rip=(u64)copy_user_fail; return; }
   }
   if(!u&&r->vec==13&&INCOPY(r)){ r->rip=(u64)copy_user_fail; return; }
-  if(!u) panic("exception %d err=%lx rip=%lx cr2=%lx rsp=%lx pid=%d (%s)",(int)r->vec,r->err,r->rip,cr2,r->rsp,current->pid,current->name);
+  if(!u){ fault=r; panic("exception %d err=%lx rip=%lx cr2=%lx rsp=%lx pid=%d (%s)",(int)r->vec,r->err,r->rip,cr2,r->rsp,current?current->pid:0,current?current->name:"start"); }
   static const u8 sg[32]={SIGFPE,SIGTRAP,0,SIGTRAP,SIGSEGV,SIGSEGV,SIGILL,SIGSEGV,0,0,SIGSEGV,SIGBUS,SIGBUS,SIGSEGV,SIGSEGV,0,SIGFPE,SIGBUS,0,SIGFPE};
   int s=sg[r->vec]?sg[r->vec]:SIGSEGV; set_fault_addr(r->vec==14?cr2:0);
   if(current->sig->a[s].handler<2) kprintf("[%s pid %d: exception %d at rip=%lx addr=%lx err=%lx rsp=%lx]\n",current->name,current->pid,(int)r->vec,r->rip,cr2,r->err,r->rsp);
@@ -56,11 +58,12 @@ void trap(struct regs*r){
 void syscall_trap(struct regs*r){ r->rax=syscall(r); sig_deliver(r,1); }
 
 void kmain(void){
-  mm_init(); con_init(); sched_init(); trap_init(); time_init();
+  // 起動中は、見張りのためにタイマーの割り込みだけを受ける (boot_irq。start_init で終わり)
+  boot_early("K1 Memory"); trap_init(); outb(0x21,0xfe); boot_irq=1; __asm__ volatile("sti"); mm_init(); u64 m=rdtsc(); boot_early("K2 Display"); con_init(); splash_start(m); step(1,"K3 Clock"); sched_init(); time_init(); step_note("%lu MHz",(tsc_khz()+500)/1000);
   kprintf("\x1b[1;36mLamella\x1b[0m %s (x86_64)  memory: %lu MB free\n",VERSION,free_pages_count/256);
-  int disk=fs_boot_disk(); fs_init(); fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0); fs_built();
+  step(1,"K4 Disk"); int disk=fs_boot_disk(); if(disk) boot_mark_on(); if(hda_secs) step_note("%u MB, %s",hda_secs/2048,disk_dma()?"DMA":"PIO"); else step_note("no IDE disk"); step(1,"K5 System files"); fs_init(); step_note("%d files",fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0)); fs_built();
   if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // これからは必要な分だけディスクから読むので、起動用に読んだ分は返す
-  fs_mount(); rand_mix(wall_ns()); net_init();
+  step(1,"K6 Your files"); fs_mount(); rand_mix(wall_ns()); { u64 t=0,f=fs_free(&t); if(t) step_note("%lu of %lu MB free",f/256,t/256); else step_note("not saved"); } step(1,"K7 Network card"); net_init(); step_note("%s",nic_name); if(nic_pci!=~0u) step_bg("K8 Network address");
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();
 }

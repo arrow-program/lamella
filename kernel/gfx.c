@@ -111,7 +111,7 @@ int gfx_info(char*b,int n){ const char*nm[]={"vga-text",vbox_dev!=~0u?"vbox":"bo
 void gfx_init(void){
   for(int c=0;c<95;c++) for(int x=0;x<5;x++) for(int y=0;y<8;y++) if(font5[c][x]>>y&1) glyph[c][y*2]|=0x40>>x,glyph[c][y*2+1]|=0x40>>x;
   for(int c=0;c<95;c++) for(int y=0;y<16;y++){ u8 g=glyph[c][y]; glyph[c][y]=g|(g>>1&~(g<<1)); }   // 隙間をつぶさない範囲で線を太くする
-  for(u32 d=0;d<256;d++) for(u32 f=0;f<8;f++){ u32 k=d<<3|f,id=pr(k,0); if((id&0xffff)==0xffff){ if(!f) break; continue; } u32 cl=pr(k,8)>>16; if(pr(k,8)>>8==0x0c0330&&usb_pci==~0u) usb_pci=k; if(cl==0x300) vga_pci=1; if(id==0x11111234) bochs_dev=k; if(id==0x10501af4) vg_dev=k; if(id==0xbeef80ee||id==0x040515ad) vbox_dev=k; if(id==0xcafe80ee) vmm_dev=k; if(!f&&!(pr(k,14)&0x80)) break; }
+  for(u32 d=0;d<256;d++) for(u32 f=0;f<8;f++){ u32 k=d<<3|f,id=pr(k,0); if((id&0xffff)==0xffff){ if(!f) break; continue; } u32 cl=pr(k,8)>>16; if(pr(k,8)>>8==0x0c0330&&usb_pci==~0u) usb_pci=k; if(cl==0x200&&nic_pci==~0u&&nic_id(id)) nic_pci=k; if(cl==0x300) vga_pci=1; if(id==0x11111234) bochs_dev=k; if(id==0x10501af4) vg_dev=k; if(id==0xbeef80ee||id==0x040515ad) vbox_dev=k; if(id==0xcafe80ee) vmm_dev=k; if(!f&&!(pr(k,14)&0x80)) break; }
   for(int i=0;i<2000;i++) cells[i]=0x720;
   if(vga_pci){ mode=TEXT; if(!vt_prepare(80,25)) vt_commit(); } else if(gfx_mode(800,600)&&bochs_dev!=~0u) setmode(BOCHS,800,600);
   if(vga_pci&&vg_dev!=~0u) vgpu_init();

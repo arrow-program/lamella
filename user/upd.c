@@ -44,7 +44,7 @@ static int boot_write(const char*s){ i64 f=open("/dev/boot",O_WR,0); if(f<0) ret
 const char*upd_switch(void){ return boot_write("try")?"cannot write the boot record":NULL; }
 static u8 buf[65536];
 static void hsum(struct sha*s,struct uhdr h){ memset(h.sha,0,32); memset(h.sig,0,64); sha_init(s); sha_add(s,&h,512); }
-u32 upd_group(const char*n){ static const struct { u32 g; const char*p; } L[]={{G_DESK,"bin/desktop"},{G_DESK,"bin/term"},{G_DESK,"bin/files"},{G_DESK,"bin/settings"},{G_DESK,"bin/updater"},{G_DESK,"lamella/icons.bin"},{G_FONT,"lamella/fonts/"},{G_WIN,"bin/winrun"},{G_WIN,"windows/"},{G_LINUX,"linux/"},{G_BOOT,"lamella/boot.bin"}}; for(int i=0;i<(int)(sizeof L/sizeof*L);i++) if(!strncmp(n,L[i].p,strlen(L[i].p))) return L[i].g; return 0; }
+u32 upd_group(const char*n){ static const struct { u32 g; const char*p; } L[]={{G_DESK,"bin/desktop"},{G_DESK,"bin/term"},{G_DESK,"bin/files"},{G_DESK,"bin/settings"},{G_DESK,"bin/updater"},{G_DESK,"bin/network"},{G_DESK,"lamella/icons.bin"},{G_FONT,"lamella/fonts/"},{G_WIN,"bin/winrun"},{G_WIN,"windows/"},{G_LINUX,"linux/"},{G_BOOT,"lamella/boot.bin"}}; for(int i=0;i<(int)(sizeof L/sizeof*L);i++) if(!strncmp(n,L[i].p,strlen(L[i].p))) return L[i].g; return 0; }
 int upd_read(struct upd*u,void*b,u64 n,u64 off){ return uread(u,b,n,off); }
 // ファイル一式 (tar) を 512 バイトずつ見て、いらない組のファイルを飛ばす
 struct filt { u32 skip; u64 left; int keep; };
@@ -67,15 +67,19 @@ static int isdesk(void){ i64 f=open("/tmp/.gui/server",O_WR|04000,0); if(f<0) re
 static void spawn(char*const*a){ if(fork()==0){ SC(112,0,0,0,0); i64 z=open("/dev/null",O_RDWR,0); dup2(z,0); dup2(z,1); dup2(z,2); execve("/bin/updater",a,environ); exit_now(127); } }
 static void notify(int console){ struct upd u; struct cur c; char*a[]={"updater",NULL}; if(upd_cur(&c)) return; int f=!upd_find(&u,NULL)&&u.h.build>c.build; if(f){ if(isdesk()) spawn(a); else if(console){ i64 t=open("/dev/console",O_WR,0); char b[160]; snprintf(b,160,"\n[update] Lamella %s is on %s. Type: update\n",u.h.ver,u.from); write(t,b,strlen(b)); close(t); } } upd_close(&u); }
 int update_main(int c,char**v){
-  int yes=0,force=0; const char*file=NULL,*op=""; for(int i=1;i<c;i++){ if(!strcmp(v[i],"-y")) yes=1; else if(!strcmp(v[i],"-f")) force=1; else if(v[i][0]=='-') op=v[i]; else file=v[i]; } struct cur k; if(upd_cur(&k)){ eprintf("update: /dev/boot is missing\n"); return 1; }
+  int yes=0,force=0,netonly=0,check=0; const char*file=NULL,*op=""; for(int i=1;i<c;i++){ if(!strcmp(v[i],"-y")) yes=1; else if(!strcmp(v[i],"-f")) force=1; else if(!strcmp(v[i],"--net")) netonly=1; else if(!strcmp(v[i],"--check")) check=1; else if(v[i][0]=='-') op=v[i]; else file=v[i]; } struct cur k; if(upd_cur(&k)){ eprintf("update: /dev/boot is missing\n"); return 1; }
   if(!strcmp(op,"--watch")){ if(!strcmp(k.state,"live")){ printf("\nThis is Lamella %s running from the CD. Try it, or type \033[1minstall\033[0m to put it on the disk.\n",k.ver); flush(); return 0; } if(!strcmp(k.state,"trial")||!strcmp(k.state,"fellback")) boot_write("confirm"); if(!strcmp(k.state,"trial")) printf("[update] Now running Lamella %s.\n",k.ver); if(!strcmp(k.state,"fellback")) printf("[update] The new version did not start. Lamella went back to %s.\n",k.ver); flush();
     i64 f=open("/dev/usb",O_CLOEXEC,0); if(f<0) return 0; char x; while(read(f,&x,1)==1){ u64 t[2]={0,300000000}; SC(35,t,0,0,0); notify(1); int st; while(waitpid(-1,&st,1)>0); } return 0; }
   if(!strcmp(k.state,"live")){ eprintf("update: this system runs from the CD. Type: install\n"); return 1; }
   if(!strcmp(op,"--notify")){ notify(0); return 0; }
   if(!strcmp(op,"--status")){ printf("this system  %s (build %u)\n",k.ver,k.build); if(k.obuild) printf("other copy   %s (build %u)\n",k.over,k.obuild); else printf("other copy   none\n"); printf("state        %s\n",k.state); return 0; }
   if(!strcmp(op,"--rollback")){ if(!k.obuild){ eprintf("update: there is no other version on this disk\n"); return 1; } const char*e=upd_switch(); if(e){ eprintf("update: %s\n",e); return 1; } printf("Lamella %s starts next time. Type: reboot\n",k.over); return 0; }
-  if(op[0]){ eprintf("usage: update [-y] [-f] [FILE]    install a newer version\n       update --status | --rollback\n"); return 1; }
-  struct upd u; if(upd_find(&u,file)){ eprintf("update: no update file found%s%s\nPut lamella.upd on a USB memory (FAT32 or exFAT) and plug it in.\n",file?" in ":"",file?file:""); return 1; }
-  printf("This system  %s (build %u)\nFound        %s (build %u) on %s\n%s\n",k.ver,k.build,u.h.ver,u.h.build,u.from,u.h.note); if(u.h.build<=k.build&&!force){ printf("This system is already up to date. (-f installs it anyway)\n"); upd_close(&u); return 0; }
+  if(op[0]){ eprintf("usage: update [-y] [-f] [FILE]    install a newer version (USB memory, then the internet)\n       update --net                look only on the internet\n       update --check              only look, do not install\n       update --status | --rollback\n"); return 1; }
+  struct upd u,n; int have=netonly?0:!upd_find(&u,file); const char*ne=NULL;
+  if(!file&&(!have||(u.h.build<=k.build&&!force))){ printf("Looking on the internet...\n"); flush(); ne=upd_net_find(&n); if(!ne&&(!have||n.h.build>u.h.build)){ if(have) upd_close(&u); u=n; have=1; } }
+  if(!have){ if(file) eprintf("update: no update file found in %s\n",file); else eprintf("update: no update file found\n  internet    %s\n  USB memory  put lamella.upd on it (FAT32 or exFAT) and plug it in\n",ne); return 1; }
+  int sg=upd_signed(&u.h); if(sg<0){ eprintf("update: %s has a wrong signature. It was not installed.\n",u.h.ver); upd_close(&u); return 1; }
+  printf("This system  %s (build %u)\nFound        %s (build %u) on %s, %s\n%s\n",k.ver,k.build,u.h.ver,u.h.build,u.from,sg?"signed":"NOT signed",u.h.note); if(u.h.build<=k.build&&!force){ printf("This system is already up to date. (-f installs it anyway)\n"); upd_close(&u); return 0; }
+  if(check){ printf("Type: update\n"); upd_close(&u); return 0; } if(!sg) printf("Nobody signed this file. Install it only if you know where it came from.\n");
   if(!yes){ printf("Install it now? [y/N] "); flush(); char*l=readline_fd(0,NULL); if(!l||(l[0]|32)!='y'){ printf("Nothing was changed.\n"); upd_close(&u); return 0; } }
-  const char*e=upd_install(&u,upd_bar); upd_close(&u); if(e){ eprintf("\nupdate: %s. The running system was not changed.\n",e); return 1; } printf("Ready. The new version starts next time. Type: reboot\n"); return 0; }
+  const char*e=u.net?upd_net_load(&u,upd_bar):NULL; if(!e) e=upd_install(&u,upd_bar); upd_close(&u); if(e){ eprintf("\nupdate: %s. The running system was not changed.\n",e); return 1; } printf("Ready. The new version starts next time. Type: reboot\n"); return 0; }

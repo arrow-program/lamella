@@ -18,7 +18,8 @@ typedef signed char i8; typedef short i16; typedef int i32; typedef long long i6
 enum { EPERM=1, ENOENT=2, ESRCH=3, EINTR=4, EIO=5, ENXIO=6, E2BIG=7, ENOEXEC=8, EBADF=9, ECHILD=10, EAGAIN=11,
   ENOMEM=12, EACCES=13, EFAULT=14, EBUSY=16, EEXIST=17, EXDEV=18, ENODEV=19, ENOTDIR=20, EISDIR=21, EINVAL=22, EMFILE=24,
   ENOTTY=25, EFBIG=27, ENOSPC=28, ESPIPE=29, EROFS=30, EPIPE=32, ERANGE=34, ENAMETOOLONG=36, ENOSYS=38, ENOTEMPTY=39,
-  ELOOP=40, EAFNOSUPPORT=97, ETIMEDOUT=110, ERESTART=512 };
+  ELOOP=40, ENOTSOCK=88, EDESTADDRREQ=89, EMSGSIZE=90, EPROTONOSUPPORT=93, EOPNOTSUPP=95, EAFNOSUPPORT=97, EADDRINUSE=98, EADDRNOTAVAIL=99, ENETDOWN=100, ENETUNREACH=101,
+  ECONNRESET=104, EISCONN=106, ENOTCONN=107, ETIMEDOUT=110, ECONNREFUSED=111, EALREADY=114, EINPROGRESS=115, ERESTART=512 };
 
 enum { SIGHUP=1, SIGINT=2, SIGQUIT=3, SIGILL=4, SIGTRAP=5, SIGABRT=6, SIGBUS=7, SIGFPE=8, SIGKILL=9, SIGSEGV=11, SIGPIPE=13,
   SIGALRM=14, SIGTERM=15, SIGCHLD=17, SIGCONT=18, SIGSTOP=19, SIGTSTP=20, SIGTTIN=21, SIGTTOU=22, SIGURG=23, SIGWINCH=28 };
@@ -68,14 +69,14 @@ int copy_from_user(void*, u64, u64); int copy_to_user(u64, const void*, u64); i6
 int zero_user(u64, u64);
 
 // ---- fs.c ----
-enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1 };
-enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE };
+enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON };
 struct dentry { struct dentry *next; struct inode *ino; u64 seq; char name[]; };
 struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
   u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe; };
 struct pipe { u8 *buf; u32 r, w, readers, writers; };
 #define PIPESZ 65536
-struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; };
+struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; struct sock *sk; };
 #define NFD 256
 struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
 extern struct inode *root;
@@ -140,6 +141,14 @@ struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha
 #define BOOT ((struct bootinfo*)P2V(0x5000))
 static inline u64 boot_mem(void){ return BOOT->initrd_size+(BOOT->flags&BF_LIVE?((struct uhdr*)P2V(0x5200))->ksecs*512ULL:0); }   // stage2 が置いた物の大きさ
 void trap_init(void); void set_kstack(u64);
+
+// ---- nic.c / net.c / rand.c ----
+extern u32 nic_pci, nic_rx, nic_tx, nic_drop; extern u8 nic_mac[6]; extern const char *nic_name; int nic_id(u32 id); int nic_init(void); int nic_link(void); void nic_send(const void*, u32 n); void nic_poll(void (*in)(u8*, u32));
+struct sock; struct msg { u64 name; u32 nlen, p; u64 iov, niov, ctl, cl; u32 fl, p2; };   // Linux の msghdr と同じ並び
+void net_init(void); void net_tick(void); void net_poll(void); int net_info(char*, int); int net_resolv(char*, int); int net_cons(char*, int); i64 net_mon(u64 *pos, u64, u64 n); int net_cmd(const char*);
+struct sock *sock_new(int type, int proto, int *err); void sock_close(struct sock*); i64 sock_connect(struct sock*, u64, u32, int nb); int sock_poll(struct sock*); i64 sock_rw(struct sock*, u64, u64, int nb, int w);
+i64 sock_send(struct sock*, u64 um, struct msg*, int fl, int nb); i64 sock_recv(struct sock*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 sock_ctl(struct sock*, int nr, u64, u64, u64, u64, int nb);
+void krand(void*, u64); void rand_mix(u64);
 
 // ---- update.c / usb.c ----
 int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);

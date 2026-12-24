@@ -57,7 +57,7 @@ static i64 closefd(u64 n){ FD(n); current->files->fd[n]=NULL; file_put(f); retur
 // ブロック中に別スレッドが close しても安全なように参照を持って呼ぶ
 static i64 rw(u64 n,u64 u,u64 len,i64 off,int w){ FD(n); f->refs++; i64 r=w?file_write(f,u,len,off):file_read(f,u,len,off); file_put(f); return r; }
 static i64 rwv(u64 n,u64 iov,u64 cnt,i64 off,int w){ i64 t=0; if(cnt>1024) return -EINVAL; for(u64 k=0;k<cnt;k++){ u64 v[2]; if(copy_from_user(v,iov+k*16,16)) return -EFAULT; if(!v[1]) continue; i64 r=rw(n,v[0],v[1],off<0?off:off+t,w); if(r<0) return t?t:r; t+=r; if((u64)r<v[1]) break; } return t; }
-static i64 seek(u64 n,i64 o,int wh){ FD(n); if(f->pipe||f->tty||(f->ino->dev==DEV_TTY||f->ino->dev==DEV_CONS)) return -ESPIPE; i64 b=wh==0?0:wh==1?(i64)f->pos:wh==2?(i64)f->ino->size:-1; if(b<0||wh>2||b+o<0) return -EINVAL; return f->pos=b+o; }
+static i64 seek(u64 n,i64 o,int wh){ FD(n); if(f->pipe||f->tty||f->sk||(f->ino->dev==DEV_TTY||f->ino->dev==DEV_CONS)) return -ESPIPE; i64 b=wh==0?0:wh==1?(i64)f->pos:wh==2?(i64)f->ino->size:-1; if(b<0||wh>2||b+o<0) return -EINVAL; return f->pos=b+o; }
 static i64 sendfile(u64 o,u64 i,u64 uoff,u64 n){
   struct file*in=getf(i),*out=getf(o); if(!in||!out) return -EBADF; if(!in->ino||in->ino->type!=T_REG||in->text) return -EINVAL; u64 pos=in->pos,t=0; if(uoff&&copy_from_user(&pos,uoff,8)) return -EFAULT;
   if(out->pipe||out->ino->type!=T_REG) return -EINVAL; u8*b=kmalloc(4096);   // それ以外は呼び出し側が read/write に切り替える
@@ -128,6 +128,15 @@ static i64 statx_(i64 fd,u64 up,int fl,u64 u){
 #define A4 r->r8
 #define A5 r->r9
 #define AT (-100)
+// ソケット。引数の並びは Linux と同じ
+static i64 sock_call(struct regs*r){
+  FD(A0); struct sock*s=f->sk; if(!s) return -ENOTSOCK; f->refs++; int nb=!!(f->flags&04000); i64 e; struct msg m; memset(&m,0,sizeof m);
+  switch(r->rax){ case 42: e=sock_connect(s,A1,A2,nb); break;
+  case 44: m.name=A4; m.nlen=A5; m.iov=A1; m.niov=1; m.ctl=A2; e=sock_send(s,0,&m,A3,nb); break; case 45: m.name=A4; m.iov=A1; m.niov=1; m.ctl=A2; e=sock_recv(s,0,&m,A5,A3,nb); break;
+  case 46: e=copy_from_user(&m,A1,sizeof m)?-EFAULT:sock_send(s,A1,&m,A2,nb); break; case 47: e=copy_from_user(&m,A1,sizeof m)?-EFAULT:sock_recv(s,A1,&m,A1+8,A2,nb); if(e>=0){ u64 z=0; if(copy_to_user(A1+40,&z,8)||copy_to_user(A1+48,&m.fl,4)) e=-EFAULT; } break;
+  default: e=sock_ctl(s,r->rax,A1,A2,A3,A4,nb); }
+  file_put(f); return e; }
+i64 sys_socket(int fam,int type,int proto);
 i64 syscall(struct regs*r){
   switch(r->rax){
   case 0: return rw(A0,A1,A2,-1,0); case 1: return rw(A0,A1,A2,-1,1);
@@ -138,7 +147,7 @@ i64 syscall(struct regs*r){
   case 9: return mmap_(A0,A1,A2,A3,A4,A5); case 10: if(A0&4095) return -EINVAL; return mm_protect(current->mm,A0,A0+PGUP(A1),A2&7);
   case 11: if((A0&4095)||A0+A1>UTOP||!A1) return -EINVAL; return mm_unmap(current->mm,A0,A0+PGUP(A1)); case 12: return brk_(A0);
   case 13: return sigaction_(A0,A1,A2); case 14: return sigmask_(A0,A1,A2); case 15: return sig_return(r);
-  case 16: { FD(A0); if(A1==0x5421){ int v; if(copy_from_user(&v,A2,4)) return -EFAULT; f->flags=v?f->flags|04000:f->flags&~04000; return 0; } if(f->pipe) return -ENOTTY; if(f->ino->dev==DEV_DISPLAY) return gfx_ioctl(A1,A2); if(f->ino->dev==DEV_HDA&&A1==0x80081272){ u64 z=hda_secs*512ULL; return copy_to_user(A2,&z,8)?-EFAULT:0; } struct tty*t=tty_of(f); return t?tty_ioctl(t,A1,A2):-ENOTTY; }
+  case 16: { FD(A0); if(A1==0x5421){ int v; if(copy_from_user(&v,A2,4)) return -EFAULT; f->flags=v?f->flags|04000:f->flags&~04000; return 0; } if(f->pipe||f->sk) return -ENOTTY; if(f->ino->dev==DEV_DISPLAY) return gfx_ioctl(A1,A2); if(f->ino->dev==DEV_HDA&&A1==0x80081272){ u64 z=hda_secs*512ULL; return copy_to_user(A2,&z,8)?-EFAULT:0; } struct tty*t=tty_of(f); return t?tty_ioctl(t,A1,A2):-ENOTTY; }
   case 17: return (i64)A3<0?-EINVAL:rw(A0,A1,A2,A3,0); case 18: return (i64)A3<0?-EINVAL:rw(A0,A1,A2,A3,1);
   case 19: return rwv(A0,A1,A2,-1,0); case 20: return rwv(A0,A1,A2,-1,1); case 295: return rwv(A0,A1,A2,A3,0); case 296: return rwv(A0,A1,A2,A3,1);
   case 21: return with(AT,A0,0,A1,0); case 269: case 439: return with(A0,A1,0,A2,0);
@@ -153,7 +162,8 @@ i64 syscall(struct regs*r){
   case 37: { u64 o=current->alarm; current->alarm=A0?ticks+A0*HZ:0; return o>ticks?(o-ticks+HZ-1)/HZ:0; }
   case 38: { if(A0) return -EINVAL; u64 v[4],o=current->alarm; if(copy_from_user(v,A1,32)) return -EFAULT; u64 us=v[2]*1000000+v[3]; current->alarm=us?ticks+(us*HZ+999999)/1000000:0; if(A2){ memset(v,0,32); if(o>ticks){ v[2]=(o-ticks)/HZ; v[3]=(o-ticks)%HZ*10000; } return copy_to_user(A2,v,32); } return 0; }
   case 39: return current->tgid; case 186: return current->pid; case 40: return sendfile(A0,A1,A2,A3);
-  case 41: case 53: return -EAFNOSUPPORT;
+  case 41: return sys_socket(A0,A1,A2); case 53: return -EAFNOSUPPORT;
+  case 42: case 43: case 44: case 45: case 46: case 47: case 48: case 49: case 50: case 51: case 52: case 54: case 55: case 288: return sock_call(r);
   case 56: return do_clone(r,A0,A1,A2,A3,A4); case 57: return do_clone(r,17,0,0,0,0); case 58: return do_clone(r,17|0x4000,0,0,0,0);
   case 59: { PATH(p,A0); i64 e=do_execve(r,p,A1,A2); kfree(p); return e; }
   case 60: do_exit((A0&255)<<8); case 231: do_exit_group((A0&255)<<8); case 61: return do_wait(A0,A1,A2,A3);
@@ -197,7 +207,7 @@ i64 syscall(struct regs*r){
   case 218: current->clear_tid=A0; return current->pid; case 273: return 0; case 141: case 140: return r->rax==140?20:0;
   case 227: { if(A0) return -EINVAL; u64 t[2]; if(copy_from_user(t,A1,16)) return -EFAULT; wall_adj+=t[0]*1000000000+t[1]-wall_ns(); return 0; } case 228: return cgettime(A0,A1); case 229: { u64 t[2]={0,1}; return A1?copy_to_user(A1,t,16):0; }
   case 257: return openat(A0,A1,A2,A3); case 262: return statat(A0,A1,A2,A3); case 280: return utimens(A0,A1,A2,A3); case 332: return statx_(A0,A1,A2,A4);
-  case 318: { for(u64 i=0;i<A1;i++){ static u64 s=88172645463325252ULL; s^=rdtsc(); s^=s<<13; s^=s>>7; s^=s<<17; u8 b=s>>24; if(copy_to_user(A0+i,&b,1)) return -EFAULT; } return A1; }
+  case 318: { u8 b[256]; for(u64 i=0;i<A1;){ u64 m=MIN(A1-i,256); krand(b,m); if(copy_to_user(A0+i,b,m)) return -EFAULT; i+=m; } return A1; }
   case 324: return 0;
   }
   return -ENOSYS;

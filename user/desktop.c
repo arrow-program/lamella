@@ -8,7 +8,7 @@ struct win { int pid,fd,x,y,w,h,bw,bh,min,max,icon; u32*px; u64 sz; char title[3
 static struct win*W[MAXWIN]; static int nw,sw,sh,inf,disp,srv,mx,my,menu,hot=-1,quit; static struct rect dm[32]; static int nd; static u32*scr; static int scrn; static i16*hill[4]; static u64 st_px,st_blit; static int clockm=-1;
 
 struct item { const char*s; int icon; }; enum { IH=34, MW=248, ST=48, CK=112, BW=32, GAP=8 };   // ST: スタートボタンの幅 CK: 時計の幅 BW: 窓のボタンの幅 GAP: メニューと端のすき間
-static const struct item mstart[]={{"Terminal",I_TERM},{"Files",I_FILES},{"Settings",I_SET},{0},{"Back to console",I_CONSOLE},{"Restart",I_RESTART},{"Power off",I_POWER}},mdesk[]={{"Open Terminal",I_TERM},{"Open Files",I_FILES},{0},{"Display settings",I_SET}};
+static const struct item mstart[]={{"Terminal",I_TERM},{"Files",I_FILES},{"Settings",I_SET},{"Network",I_NET},{0},{"Back to console",I_CONSOLE},{"Restart",I_RESTART},{"Power off",I_POWER}},mdesk[]={{"Open Terminal",I_TERM},{"Open Files",I_FILES},{0},{"Display settings",I_SET}};
 static const struct item*items; static int NI,px_,py_; static const struct item dicon[3]={{"Files",I_FILES},{"Terminal",I_TERM},{"Settings",I_SET}}; static int isel=-1; static struct win*hw; static int hb;   // hw/hb: マウスが乗っている窓のボタン
 static struct rect menur(void){ return (struct rect){px_,py_,MW,NI*IH+8}; }
 static struct rect icr(int i){ return (struct rect){12,14+i*88,76,78}; }
@@ -84,8 +84,8 @@ static void maximize(struct win*w){ setmax(w,w->max==1?0:1); }
 static void minimize(struct win*w){ w->min=1; damage(wr(w)); struct win*t=top(); if(t) damage(wr(t)); damage(barr()); }
 static void run(char*const*a){ flush(); if(fork()==0){ SC(112,0,0,0,0); i64 n=open("/dev/null",O_RDWR,0); dup2(n,0); dup2(n,1); dup2(n,2); char p[64]; snprintf(p,64,"/bin/%s",a[0]); execve(p,a,environ); exit_now(127); } }
 static void run1(const char*n){ char*a[]={(char*)n,NULL}; run(a); }
-static void setmenu(int on){ if(menu){ damage(menur()); damage(barr()); } menu=on; hot=-1; if(!on) return; items=on==1?mstart:mdesk; NI=on==1?7:4; int h=NI*IH+8; px_=on==1?GAP:MIN(mx,sw-MW); py_=on==1?sh-BAR-h-GAP:MIN(my,sh-BAR-h); damage(menur()); damage(barr()); }
-static void open_(int k){ run1(k==I_TERM?"term":k==I_FILES?"files":k==I_SET?"settings":k==I_RESTART?"reboot":"poweroff"); }
+static void setmenu(int on){ if(menu){ damage(menur()); damage(barr()); } menu=on; hot=-1; if(!on) return; items=on==1?mstart:mdesk; NI=on==1?8:4; int h=NI*IH+8; px_=on==1?GAP:MIN(mx,sw-MW); py_=on==1?sh-BAR-h-GAP:MIN(my,sh-BAR-h); damage(menur()); damage(barr()); }
+static void open_(int k){ run1(k==I_TERM?"term":k==I_FILES?"files":k==I_SET?"settings":k==I_NET?"network":k==I_RESTART?"reboot":"poweroff"); }
 static void choose(int i){ int k=items[i].icon; setmenu(0); if(k==I_CONSOLE) quit=1; else open_(k); }
 
 // ---- アプリからの頼み ----

@@ -8,7 +8,7 @@ def pack(ver, add, body=None, ksecs=None, ibytes=None, keepsum=False):
     h = bytearray(UPD[:512]); body = body if body is not None else UPD[512:]; struct.pack_into("<I", h, 8, BUILD + add); h[64:80] = ver.encode().ljust(16, b"\0")
     if ksecs: struct.pack_into("<II", h, 16, ksecs, len(body) // 512 - ksecs)
     if ibytes: struct.pack_into("<I", h, 24, ibytes)
-    struct.pack_into("<I", h, 28, sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff); h[32:64] = bytes(32); h[32:64] = hashlib.sha256(h + body).digest(); return bytes(h) + body
+    struct.pack_into("<I", h, 28, sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff); h[32:64] = bytes(32); h[336:400] = bytes(64); h[32:64] = hashlib.sha256(h + body).digest(); return bytes(h) + body
 class Box:
     def __init__(s, name): s.name = name; s.o = []; s.d = pathlib.Path(tempfile.mkdtemp(prefix="lamupd-")); s.img = s.d / "disk.img"; shutil.copy(R / "build/lamella.img", s.img); s.v = None; s.n = 0
     def usb(s, data, **k): s.n += 1; f = s.d / f"u{s.n}.img"; f.write_bytes(usbimg.make(data, **k)); return f

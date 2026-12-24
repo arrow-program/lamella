@@ -21,6 +21,15 @@ def vbox():
         if v: v.close(); vb("closemedium", "disk", v.dir / "u.vdi", ok=False)
         f.unlink()
     return "== VirtualBox\n   " + "\n   ".join(o)
+def vnet():
+    """VirtualBox のカードで本物の GitHub まで届くか"""
+    from vbox import Box; o = []; v = None; ok = lambda n, g, i="": o.append(("ok   " if g else "NG   ") + n + f"  {i}")
+    try:
+        v = Box("vboxvga", extra=("--nic1", "nat", "--nictype1", "82540EM", "--cableconnected1", "on")); v.boot(40); r = v.run("net dhcp", 20); ok("住所をもらう", "state ready" in r, r.replace("\n", " | ")[:150]); ok("本物の GitHub へ TLS でつなぐ", "github.com" not in (r := v.run("time update --check", 40)) and ("signed" in r or "up to date" in r), r.replace("\n", " | ")[-260:])
+    except Exception as e: o.append("NG 例外 " + repr(e)[-700:])
+    finally:
+        if v: v.close()
+    return "== VirtualBox のネットワーク\n   " + "\n   ".join(o)
 def migrate():
     """前の形 (OS 本体が 1 つ) のディスクを、vboxupdate.py で今の形にする"""
     from vbox import Box, vb; sys.path.insert(0, str(R / "tools")); import vboxupdate; o = []; v = None; ok = lambda n, g, i="": o.append(("ok   " if g else "NG   ") + n + f"  {i}"); old = R / "build/tmp-old.img"

@@ -135,10 +135,13 @@ void file_put(struct file*f){
   if(!f||--f->refs) return;
   if(f->pipe){ struct pipe*p=f->pipe; if(f->wr) p->writers--; if(f->wr!=1) p->readers--; wakeup(p); poll_wake(); if(!p->readers&&!p->writers){ if(f->ino) f->ino->pipe=NULL; kfree(p->buf); kfree(p); } }
   if(f->tty){ if(f->ino->dev==DEV_PTMX) ptmx_close(f->tty); else pts_close(f->tty); } if(f->ino&&f->ino->dev==DEV_INPUT&&f->wr) in_stop();
-  iput(f->ino); if(f->text) kfree(f->text); kfree(f);
+  if(f->sk) sock_close(f->sk); iput(f->ino); if(f->text) kfree(f->text); kfree(f);
 }
 static int fd_alloc(struct file*f,int cloexec){ struct files*fs=current->files; for(int i=0;i<NFD;i++) if(!fs->fd[i]){ fs->fd[i]=f; fs->cloexec[i]=cloexec; return i; } return -EMFILE; }
 enum { O_CREAT=0100, O_EXCL=0200, O_TRUNC=01000, O_APPEND=02000, O_NONBLOCK=04000, O_DIRECTORY=0200000, O_NOFOLLOW=0400000, O_CLOEXEC=02000000 };
+i64 sys_socket(int fam,int type,int proto){
+  if(fam!=2) return -EAFNOSUPPORT; int e=0; struct sock*s=sock_new(type&15,proto,&e); if(!s) return e; struct file*f=file_new(); struct inode*i=inode_new(T_SOCK,0777); if(!f||!i){ sock_close(s); if(f) kfree(f); iput(i); return -ENOMEM; }
+  i->dev=DEV_SOCK; f->ino=i; f->sk=s; f->flags=2|(type&O_NONBLOCK); int fd=fd_alloc(f,!!(type&O_CLOEXEC)); if(fd<0) file_put(f); return fd; }
 // 名前付きパイプ。f->wr: 0=読む 1=書く 2=両方。相手が開くまで待つ (O_NONBLOCK なら待たない)
 static int fifo_open(struct file*f){
   struct inode*i=f->ino; struct pipe*p=i->pipe; int m=f->flags&3;
@@ -199,7 +202,6 @@ static int rd_live(u32 l,void*b,u32 n){ struct uhdr*h=BOOTHDR; u8*k=P2V(BOOT->in
 static int wr_hda(u32 l,void*b,u32 n){ return l>=hda_secs||n>hda_secs-l?-ENOSPC:disk_rw(l,b,n,1); } static int wr_slot(u32 l,void*b,u32 n){ return slot_rw(l,b,n,1); }
 static int rd_slot(u32 l,void*b,u32 n){ return slot_rw(l,b,n,0); }
 static i64 blk_write(int(*wr)(u32,void*,u32),u64 u,u64 n,u64 pos){ if((pos|n)&511) return -EINVAL; u8*b=kmalloc(65536); if(!b) return -ENOMEM; u64 k=0; i64 r=0; while(k<n){ u32 m=MIN(n-k,65536); if(copy_from_user(b,u+k,m)){ r=-EFAULT; break; } if((r=wr((pos+k)>>9,b,m/512))) break; k+=m; } kfree(b); return k?(i64)k:r; }
-static u32 rnd(void){ static u64 s; s^=rdtsc(); s^=s<<13; s^=s>>7; s^=s<<17; return s>>16; }
 i64 file_read(struct file*f,u64 u,u64 n,i64 off){
   if((f->flags&3)==1) return -EBADF; if(f->pipe) return off>=0?-ESPIPE:pipe_read(f,u,n);
   struct inode*i=f->ino; if(i->type==T_DIR) return -EISDIR; if(n>0x7ffff000) n=0x7ffff000;
@@ -211,7 +213,11 @@ i64 file_read(struct file*f,u64 u,u64 n,i64 off){
   case DEV_USB: { u32 s; while((s=usb_seq|0x80000000)==f->pos){ if(f->flags&O_NONBLOCK) return -EAGAIN; if(sleep_on(&usb_seq,0)==-EINTR) return -ERESTART; } f->pos=s; return n&&copy_to_user(u,"\n",1)?-EFAULT:(i64)MIN(n,1); }   // 抜き差しがあるまで待つ
   case DEV_SLOT: case DEV_USB0: case DEV_HDB: case DEV_HDA: case DEV_LIVE: { u64 p=off>=0?(u64)off:f->pos; i64 r=i->dev==DEV_SLOT?blk_read(rd_slot,BOOT->slot_secs,u,n,p):i->dev==DEV_USB0?blk_read(usb_read,usb_secs,u,n,p):i->dev==DEV_HDB?blk_read(hdb_read,hdb_secs,u,n,p):i->dev==DEV_HDA?blk_read(hda_read,hda_secs,u,n,p):blk_read(rd_live,1+BOOTHDR->ksecs+BOOTHDR->isecs,u,n,p); if(off<0&&r>0) f->pos+=r; return r; }
   case DEV_KEYMAP: { const char*m=keymap_jp?"jp\n":"us\n"; if(f->pos>=3) return 0; n=MIN(n,3-f->pos); if(copy_to_user(u,m+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
-  case DEV_RANDOM: for(u64 k=0;k<n;k++){ u8 b=rnd(); if(copy_to_user(u+k,&b,1)) return -EFAULT; } return n;
+  case DEV_RANDOM: for(u64 k=0;k<n;){ u8 b[256]; u64 m=MIN(n-k,256); krand(b,m); if(copy_to_user(u+k,b,m)) return -EFAULT; k+=m; } return n;
+  case DEV_SOCK: return sock_rw(f->sk,u,n,f->flags&O_NONBLOCK,0);
+  case DEV_NETMON: return net_mon(&f->pos,u,n);
+  case DEV_NETCON: { char*b=kmalloc(4096); if(!b) return -ENOMEM; u64 l=net_cons(b,4096); i64 r=0; if(f->pos<l){ n=MIN(n,l-f->pos); r=copy_to_user(u,b+f->pos,n)?-EFAULT:(i64)n; if(r>0) f->pos+=r; } kfree(b); return r; }
+  case DEV_NET: case DEV_RESOLV: { char b[400]; u64 l=i->dev==DEV_NET?net_info(b,400):net_resolv(b,400); if(f->pos>=l) return 0; n=MIN(n,l-f->pos); if(copy_to_user(u,b+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
   }
   u64 pos=off>=0?(u64)off:f->pos,k=0,size=f->text?f->textlen:i->size;
   while(k<n&&pos+k<size){ u64 o=(pos+k)&4095,m=MIN(MIN(PGSZ-o,n-k),size-pos-k); int e;
@@ -226,6 +232,8 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_write(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
   case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=con_mode(v[0],v[1]); return e?e:(i64)n; }
   case DEV_BOOT: { char b[16]={0}; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; int e=boot_cmd(b); return e?e:(i64)n; }
+  case DEV_SOCK: return sock_rw(f->sk,u,n,f->flags&O_NONBLOCK,1);
+  case DEV_NET: { char b[96]={0}; if(copy_from_user(b,u,MIN(n,95))) return -EFAULT; int e=net_cmd(b); return e?e:(i64)n; } case DEV_RESOLV: case DEV_NETMON: case DEV_NETCON: return -EACCES;
   case DEV_HDA: if(!(BOOT->flags&BF_LIVE)) return -EACCES; /* 動いているディスクは直接書けない */ __attribute__((fallthrough));
   case DEV_SLOT: { i64 r=blk_write(i->dev==DEV_HDA?wr_hda:wr_slot,u,n,off>=0?(u64)off:f->pos); if(off<0&&r>0) f->pos+=r; return r; } case DEV_USB: case DEV_USB0: case DEV_HDB: case DEV_LIVE: return -EBADF;
   case DEV_KEYMAP: { char b[2]={0}; if(n&&copy_from_user(b,u,1)) return -EFAULT; if(*b=='j') keymap_jp=1; else if(*b=='u') keymap_jp=0; return n; } }
@@ -235,7 +243,7 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
 }
 int file_poll(struct file*f){
   if(f->pipe){ struct pipe*p=f->pipe; if(f->wr==2) return 4|(p->r!=p->w?1:0); if(f->wr) return !p->readers?8:(PIPESZ-(p->w-p->r)>=4096?4:0); return (p->r!=p->w?1:0)|(!p->writers?16:0); }
-  switch(f->ino->dev){ case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); return t?tty_poll(t):16; } case DEV_PTMX: return ptmx_poll(f->tty); case DEV_INPUT: return in_ready(); } return 5;
+  switch(f->ino->dev){ case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); return t?tty_poll(t):16; } case DEV_PTMX: return ptmx_poll(f->tty); case DEV_INPUT: return in_ready(); case DEV_SOCK: return sock_poll(f->sk); } return 5;
 }
 struct dent { u64 ino; i64 off; u16 len; u8 type; char name[]; } __attribute__((packed));
 static int emit(u64 u,u64 n,u64*k,u64 ino,u64 off,int type,const char*name){
@@ -279,7 +287,7 @@ static void dev(const char*n,int k){ struct inode*d=mkdirs("dev"),*i=inode_new(T
 void pts_node(int n,int add){ char b[8]; ksnprintf(b,8,"%d",n); struct inode*d=mkdirs("dev/pts"); if(!add){ dir_del(d,b); return; } struct inode*i=inode_new(T_CHR,0620); i->dev=DEV_PTS; i->pid=n; dir_add(d,b,i); iput(i); }
 void fs_init(void){
   root=inode_new(T_DIR,0755); root->parent=root; root->nlink=1; mkdirs("tmp"); mkdirs("home"); mkdirs("etc"); mkdirs("bin");
-  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE);
+  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON);
   struct inode*p=mkdirs("proc"); p->proc=1;
 }
 

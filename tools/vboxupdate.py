@@ -23,6 +23,7 @@ def update(name):
             f.seek(a); d = f.read(n)
         img[b:b + n] = d; (t / "new.img").write_bytes(img); vb("convertfromraw", t / "new.img", new, "--format", "VDI")
     vb("modifyvm", name, "--usb-xhci", "on")   # USB メモリからの更新に使う
+    if 'nic1="none"' in vb("showvminfo", name, "--machinereadable"): vb("modifyvm", name, "--nic1", "nat", "--nictype1", "82540EM", "--cableconnected1", "on"); print("ネットワーク (NAT) を使えるようにしました。")   # ネットからの更新に使う
     vb("storageattach", name, "--storagectl", ctl, "--port", port, "--device", dev, "--type", "hdd", "--medium", new)
     print(f"{name} を新しい版にしました (/home は引き継ぎ)。\n古いディスク {old.name} は、VM のフォルダーに残してあります。")
     if name == OLD: vb("modifyvm", name, "--name", NEW); print(f"VM の名前を {OLD} から {NEW} に変えました。")

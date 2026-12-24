@@ -50,7 +50,7 @@ def basic():
         d.keys("b u s y b o x spc s t t y spc s i z e shift-dot slash t m p slash s ret"); d.ok("端末の桁数が追従", d.wait(lambda: re.match(r"^\d+ \d+$", v.run("cat /tmp/s 2>/dev/null")) and v.run("cat /tmp/s") != "24 80"), v.run("cat /tmp/s"))
         c.click(300, 72, 2); d.same("二度押しで最大化"); c.click(300, 12, 2); d.same("もう一度で元の大きさ")
         c.click(20, 580); d.same("メニュー"); c.click(68, 351); d.ok("メニューから Files", d.wait(lambda: d.stat()[2] == 2)); d.same("窓 2 つ")
-        d.keys("meta_l"); time.sleep(.3); c.click(68, 385); d.ok("メニューから Settings", d.wait(lambda: d.stat()[2] == 3)); d.same("窓 3 つ"); d.shot("three")
+        d.keys("meta_l"); time.sleep(.3); c.click(68, 353); d.ok("メニューから Settings", d.wait(lambda: d.stat()[2] == 3)); d.same("窓 3 つ"); d.shot("three")
         d.keys("alt-tab"); d.same("Alt+Tab"); d.keys("alt-f4"); d.ok("Alt+F4 で閉じる", d.wait(lambda: d.stat()[2] == 2)); d.same("閉じた跡")
         d.keys("meta_l-left"); d.same("Win+← で左半分"); im = d.shot("snap"); d.keys("meta_l-down"); d.same("Win+↓ で戻す"); d.keys("meta_l-d"); time.sleep(.3); d.same("Win+D で全部隠す"); d.keys("alt-tab alt-tab"); d.same("隠した窓を戻す")
         c.drag(400, 40, 799, 300); d.same("右端に寄せる"); c.click(700, 560, 1); c.ptr(790, 560, 4); c.ptr(790, 560); d.same("右ボタン")

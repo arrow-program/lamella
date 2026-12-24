@@ -16,7 +16,9 @@ def package(kernel, initrd, note=""):
     """更新ファイル兼スロットの中身: 512 バイトの説明 + カーネル + ファイル一式 (kernel/update.c の struct uhdr と同じ並び)"""
     pad = lambda b: b + b"\0" * (-len(b) % 512); k, i = pad(kernel), pad(initrd); body = k + i; total = sum(struct.unpack(f"<{len(body) // 4}I", body)) & 0xffffffff
     h = bytearray(struct.pack("<8s6I32x16s256s", b"LAMUPD1", NUM, 1, len(k) // 512, len(i) // 512, len(initrd), total, VERSION.encode(), note.encode()[:255]).ljust(512, b"\0"))
-    h[32:64] = hashlib.sha256(h + body).digest(); return bytes(h) + body
+    h[32:64] = hashlib.sha256(h + body).digest(); d = bytes(h) + body
+    if k := os.environ.get("LAMELLA_KEY"): sys.path.insert(0, str(R / "tools")); import sign; h[336:400] = sign.sign(bytes.fromhex(pathlib.Path(k).read_text().strip()), sign.digest(d)); d = bytes(h) + body   # 配布用: 鍵ファイルで署名する
+    return d
 
 def run(*a): 
     r = subprocess.run([str(x) for x in a], cwd=R)
@@ -55,21 +57,22 @@ def user(name, srcs, base=0x400000):
 
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "update.c", "usb.c", "proc.c", "syscall.c"]:
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "input.c", "fs.c", "update.c", "usb.c", "rand.c", "nic.c", "net.c", "proc.c", "syscall.c"]:
         o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
     kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart")
     files = {}   # initrd の中身: パス -> (モード, バイト列) / リンク先文字列
     for f in sorted((R / "rootfs").rglob("*")):
         if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
     files["etc/os-release"] = (0o644, f'NAME="Lamella"\nID=lamella\nVERSION="{VERSION}"\nBUILD_ID={NUM}\n'.encode())
-    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/inst.c", "user/kbox.c"]).read_bytes())
+    files["etc/resolv.conf"] = "/dev/resolv"   # 名前サーバーは DHCP で決まる
+    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/inst.c", "user/kbox.c"]).read_bytes())
     files["bin/sh"] = (0o755, user("sh", ["user/ulib.c", "user/sh.c"]).read_bytes())
     files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/init.c"]).read_bytes())
     if "--no-desktop" not in sys.argv:   # 選べる部品: デスクトップ一式
         files["bin/desktop"] = (0o755, user("desktop", ["user/ulib.c", "user/gui.c", "user/font.c", "user/desktop.c"]).read_bytes())
-        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/apps.c"]).read_bytes())
+        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/apps.c"]).read_bytes())
         for f in sorted((R / "assets/fonts").glob("*")) if "--no-fonts" not in sys.argv else []: files["lamella/fonts/" + f.name] = (0o644, f.read_bytes())
-        pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo"]   # 並びは gui.h の I_* と同じ
+        pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo", "network"]   # 並びは gui.h の I_* と同じ
         for x in sorted(set(pics) - set(names)): print(f"注意: assets/icons/{x}.png は使われません (使える名前: {', '.join(names)})")
         if set(pics) & set(names):
             from PIL import Image; o = b""
@@ -79,7 +82,7 @@ def main():
                     if im.width != im.height: w = max(im.size); sq = Image.new("RGBA", (w, w)); sq.paste(im, ((w - im.width) // 2, (w - im.height) // 2)); im = sq
                     r, g, b, al = im.resize((z, z), Image.LANCZOS).split(); o += Image.merge("RGBA", (b, g, r, al)).tobytes()
             files["lamella/icons.bin"] = (0o644, o)
-        for a in ("files", "settings", "updater"): files["bin/" + a] = "term"
+        for a in ("files", "settings", "updater", "network"): files["bin/" + a] = "term"
     for a in (R / "user/applets.txt").read_text().split(): files["bin/" + a] = "kbox"
     if (R / "win/winrun.c").exists(): files["bin/winrun"] = (0o755, user("winrun", ["user/ulib.c", "win/winrun.c"], 0x10000000).read_bytes())
     for c in sorted((R / "win/samples").glob("*.c*")):

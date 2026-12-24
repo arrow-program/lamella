@@ -29,7 +29,7 @@ void time_init(void){
 u64 now_ns(void){ u64 d=rdtsc()-tsc0; return d/khz*1000000+d%khz*1000000/khz; }
 i64 wall_adj; u64 wall_ns(void){ return wall0*1000000000ULL+now_ns()+wall_adj; }
 static void timer(struct regs*r){
-  ticks++; con_tick(); if(ticks%50==0) usb_tick(); if(!current) return; if(r->cs&3) current->utime++;
+  ticks++; rand_mix(ticks); con_tick(); if(ticks%50==0) usb_tick(); if(!current) return; net_tick(); if(r->cs&3) current->utime++;
   for(struct task*t=tasks;t;t=t->next){
     if(t->alarm&&ticks>=t->alarm){ t->alarm=0; send_sig(t,SIGALRM); }
     if(t->state==SLEEP&&t->wake&&ticks>=t->wake){ t->timedout=1; t->state=RUN; }
@@ -38,7 +38,7 @@ static void timer(struct regs*r){
 void trap(struct regs*r){
   int u=r->cs&3;
   if(r->vec>=32){
-    int irq=r->vec-32; if(irq==0) timer(r); else if(irq==1||irq==12) kbd_irq(); else if(irq==4) serial_irq(); if(irq>=8) outb(0xa0,0x20); outb(0x20,0x20);
+    int irq=r->vec-32; if(irq==0) timer(r); else if(irq==1||irq==12) rand_mix(irq),kbd_irq(); else if(irq==4) serial_irq(); if(irq>=8) outb(0xa0,0x20); outb(0x20,0x20);
     if(!u) return; if(irq==0) schedule(); sig_deliver(r,0); return;
   }
   u64 cr2; __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
@@ -60,7 +60,7 @@ void kmain(void){
   kprintf("\x1b[1;36mLamella\x1b[0m %s (x86_64)  memory: %lu MB free\n",VERSION,free_pages_count/256);
   fs_init(); fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size);
   if(!(BOOT->flags&BF_LIVE)) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // 展開し終えた元データを返す
-  home_load();
+  home_load(); rand_mix(wall_ns()); net_init();
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();
 }

@@ -1,6 +1,7 @@
 // デスクトップのアプリ: term (端末) / files (ファイル一覧) / settings (設定)
 #include "gui.h"
 #include "upd.h"
+int network(void);   // traffic.c
 #include "../kernel/vt.h"
 // ---- term ----
 static u32 pal[16]={0,0x5b8fd6,0x5fb98a,0x5fc4c4,0xe07a78,0xb58ad6,0xd6a65c,0xcfdcd9,0x6b7f83,0x8ab8f4,0x86ddb0,0x8ae6e2,0xff9e9a,0xd3aef2,0xf2cc85,0xf4fbf9};
@@ -83,16 +84,20 @@ static int settings(void){
 // ---- updater ----
 static int upct; static void uprog(int p,const char*w){ if(p==upct) return; upct=p; char b[40]; int x=20,y=150,W=gw-40; snprintf(b,40,"%s  %d%%",w,p); g_fill(&G,0,y-30,gw,60,T.panel); g_text(&G,x,y-26,b,-1,T.text); g_round(&G,x,y,W,12,6,T.field); if(p>3) g_round(&G,x,y,W*p/100,12,6,T.acc); gui_damage(0,y-30,gw,60); }
 static void lines(int x,int y,int w,const char*s,u32 c){ while(*s){ int n=g_fit(s,-1,w,NULL),k=n; if(s[n]) while(k&&s[k]!=' ') k--; if(!k) k=n?n:1; g_text(&G,x,y,s,k,c); s+=k; while(*s==' ') s++; y+=20; } }
+static int newer(struct upd*u,struct cur*k){ return u->h.build>k->build?1:2; }
 static int updater(void){
-  if(gui_open("Update",420,220,I_RESTART)) return 1; struct uev e={0}; struct upd u; struct cur k; upd_cur(&k); int st=upd_find(&u,NULL)?0:u.h.build>k.build?1:2; const char*err=NULL; char b[120];   // st: 0=無い 1=新しい版あり 2=同じか古い 3=入れた 4=失敗
+  if(gui_open("Update",420,250,I_RESTART)) return 1; struct uev e={0}; struct upd u; struct cur k; upd_cur(&k); int st=upd_find(&u,NULL)?0:newer(&u,&k),online=0,sg=0; const char*err=NULL; char b[120];   // st: 0=無い 1=新しい版あり 2=同じか古い 3=入れた 4=失敗
   for(;;){
+    if(st==1&&(sg=upd_signed(&u.h))<0){ upd_close(&u); st=4; err="The signature of this update is wrong."; }
     if(e.type==EV_CLOSE) return 0; int y=gh-46,go=0; g_fill(&G,0,0,gw,gh,T.panel); g_icon(&G,20,20,2,I_LOGO); snprintf(b,120,"This system: Lamella %s",k.ver); g_text(&G,66,18,b,-1,T.dim);
-    const char*t=b; if(st==0) t=!strcmp(k.state,"fellback")?"The last update did not start, so Lamella went back.":"No update file was found."; if(st==1) snprintf(b,120,"Lamella %s is ready to install",u.h.ver); if(st==2) t="This system is up to date."; if(st==3) t="Installed. Restart to use the new version."; if(st==4) t="The update failed. Nothing was changed."; g_text(&G,66,38,t,-1,st==4?T.danger:T.text);
-    lines(20,76,gw-40,st==0?"Put lamella.upd on a USB memory (FAT32 or exFAT) and plug it in.":st==1?u.h.note:st==3?"If it does not start, Lamella goes back to this version by itself.":st==4&&err?err:"",T.dim);
+    const char*t=b; if(st==0) t=!strcmp(k.state,"fellback")?"The last update did not start, so Lamella went back.":online?"No update was found.":"No update on a USB memory."; if(st==1) snprintf(b,120,"Lamella %s is ready to install",u.h.ver); if(st==2) t="This system is up to date."; if(st==3) t="Installed. Restart to use the new version."; if(st==4) t="The update failed. Nothing was changed."; g_text(&G,66,38,t,-1,st==4?T.danger:T.text);
+    if(st==1){ snprintf(b,120,"From %s, %s",u.from,sg?"signed":"NOT signed"); g_text(&G,66,58,b,-1,sg?T.dim:T.danger); }
+    lines(20,86,gw-40,st==0?online&&err?err:"Look on the internet, or put lamella.upd on a USB memory (FAT32 or exFAT) and plug it in.":st==1?u.h.note:st==3?"If it does not start, Lamella goes back to this version by itself.":st==4&&err?err:"",T.dim);
     if(st==1&&ui_button(&e,20,y,122,30,"Install",1)) go=1; if(st==3&&ui_button(&e,20,y,122,30,"Restart now",1)){ char*q[]={"reboot",NULL}; launch(q,NULL); }
-    if((st==0||st==2||st==4)&&ui_button(&e,20,y,122,30,"Check again",0)){ if(st) upd_close(&u); st=upd_find(&u,NULL)?0:u.h.build>k.build?1:2; e.type=EV_NONE; continue; }
+    if((st==0||st==2||st==4)&&ui_button(&e,20,y,122,30,"Check online",st==0)) go=2;
     if(k.obuild&&st!=3){ snprintf(b,120,"Go back to %s",k.over); if(ui_button(&e,152,y,142,30,b,0)){ err=upd_switch(); st=err?4:3; e.type=EV_NONE; continue; } }
-    if(ui_button(&e,gw-112,y,92,30,st==3?"Later":"Close",0)) return 0; present(&e);
-    if(go){ upct=-1; err=upd_install(&u,uprog); st=err?4:3; upd_cur(&k); e.type=EV_NONE; continue; }
+    if(ui_button(&e,gw-112,y,92,30,st==3?"Later":"Close",0)) return 0; if(go==2){ g_fill(&G,0,34,gw,y-34,T.panel); g_icon(&G,20,20,2,I_LOGO); g_text(&G,66,18,"",-1,T.dim); g_text(&G,66,38,"Looking on the internet...",-1,T.text); } present(&e);
+    if(go==2){ if(st==2) upd_close(&u); struct upd n; int has=!upd_find(&u,NULL); err=upd_net_find(&n); online=1; if(!err&&(!has||n.h.build>u.h.build)){ if(has) upd_close(&u); u=n; has=1; } st=has?newer(&u,&k):0; e.type=EV_NONE; continue; }
+    if(go){ upct=-1; err=u.net?upd_net_load(&u,uprog):NULL; if(!err) err=upd_install(&u,uprog); st=err?4:3; upd_cur(&k); e.type=EV_NONE; continue; }
     do gui_wait(&e,-1,-1); while(e.type==EV_MOVE); } }
-int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(); if(!strcmp(n,"updater")) return updater(); eprintf("usage: term | files | settings\n"); return 1; }
+int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); eprintf("usage: term | files | settings | network\n"); return 1; }

@@ -33,4 +33,4 @@ struct theme { u32 desk[5],            // 壁紙の層 (奥から)
   i1,i2,i3; };                         // アイコンの濃・中・淡
 extern struct theme T; extern int g_theme; extern u32 g_ink; void theme_set(int i);
 enum { R_WIN=8, R_BTN=6 };             // 角の丸み
-enum { I_APP, I_TERM, I_FILES, I_SET, I_CONSOLE, I_RESTART, I_POWER, I_DOC, I_LOGO, I_MAX }; void g_icon(struct surf*,int x,int y,int u,int kind);
+enum { I_APP, I_TERM, I_FILES, I_SET, I_CONSOLE, I_RESTART, I_POWER, I_DOC, I_LOGO, I_NET, I_MAX }; void g_icon(struct surf*,int x,int y,int u,int kind);

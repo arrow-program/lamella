@@ -63,6 +63,9 @@ X11 も Wayland も使わず、画面サーバーからアプリまで自作で�
 
 ## 更新
 
+ネットワークにつながっていれば、`update` と打つか、Settings の Update... → Check online だけです。GitHub の Releases から直接受け取ります。
+USB メモリで入れるときは次のようにします。
+
 1. `lamella.upd`（Releases のもの、ISO の中の `LAMELLA.UPD`、または自分で作った `build/lamella.upd`）を USB メモリ（FAT32 か exFAT）のいちばん上のフォルダーに入れる。
 2. 動いている Lamella に刺す。デスクトップなら更新画面が出る。文字画面なら `update` と打つ。
 3. 入れ終わったら再起動する。
@@ -77,8 +80,29 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 | 1 回だけもう片方で起動する | 起動時に Shift を押し続ける |
 
 - 仮想マシンでは `python tools/usbimg.py` で作った `build/usb-update.img` を USB のディスクとしてつなぐ。`lamella.upd` を 2 台目の IDE ディスクとしてつないでもよい。
-- 中身が壊れていないかは確かめるが、**誰が作ったファイルかは確かめない**（署名はまだない）。自分で作ったものか、信頼できる所のものだけを使う。
+- 配布するファイルには署名（Ed25519）が付いている。ネットからは、正しい署名のものしか入らない。USB メモリの署名がないファイルは、そう表示してから入れるか聞く。
+- 相手のサーバーが本物かは調べない（TLS の証明書は見ない）。偽のサーバーにつながっても、署名が合わないので偽物は入らない。
+- 取りに行くのは、自分で `update` や Check online を選んだときだけ。勝手には通信しない。
+- 自分で作った版を配るときは、`python tools/sign.py keygen 鍵ファイル` で鍵を作り、公開の鍵と置き場所を `rootfs/etc/update.conf` に書いてビルドし、`python tools/sign.py sign 鍵ファイル build/lamella.upd` で署名する（環境変数 `LAMELLA_KEY` に鍵ファイルを書いてビルドすれば、ISO の中身も含めて自動で署名される）。鍵ファイルは誰にも渡さない。
 - 版の番号は `VERSION`、更新画面に出る説明は `NEWS` に書く。
+
+## ネットワーク
+
+![通信を見るアプリ](network.png)
+
+起動すると自動で住所をもらいます（DHCP）。使えるカードは Intel e1000 系と virtio-net です。無線 LAN には未対応です。
+
+| 操作 | 方法 |
+|---|---|
+| 状態を見る | `net` |
+| つながるか試す | `ping github.com` |
+| 自分で住所を決める | `net static 192.168.1.20 255.255.255.0 192.168.1.1 192.168.1.1`（再起動で自動に戻る） |
+| 切る・つなぎ直す | `net off` / `net dhcp` |
+| 通信を目で見る | メニューの Network |
+
+- Linux のプログラムからも使えます（BusyBox の `wget` など。TCP・UDP・ICMP の IPv4 だけ）。
+- **外からの接続は受け付けません。** 待ち受ける機能がないので、断る返事だけを返します。
+- Network アプリが見るのは、相手・大きさ・向きだけです。通信の中身は記録しません。
 
 ## しくみ
 
@@ -103,12 +127,18 @@ OS 本体は 2 か所にあり、更新は動いていない方へ書く。途�
 | `kernel/dev.c` | 端末、仮想端末、シリアル、キーボード（JIS / US）、ディスク |
 | `kernel/usb.c` | USB 3 コントローラー (xHCI) と USB メモリ |
 | `kernel/update.c` | OS 本体の 2 つの置き場所と起動の記録 |
+| `kernel/nic.c` | ネットワークカード (e1000、virtio-net) |
+| `kernel/net.c` | ARP・IPv4・ICMP・UDP・TCP・DHCP とソケット |
+| `kernel/rand.c` | 乱数 (ChaCha20) |
 | `kernel/syscall.c` | Linux と同じ番号のシステムコール |
 | `user/` | init、シェル `sh`、全コマンド入りの `kbox` |
 | `user/desktop.c` | 画面サーバーとウィンドウ管理 |
 | `user/gui.c` `user/font.c` | アプリとの通信、部品、TrueType の描画 |
 | `user/apps.c` | Terminal、Files、Settings |
 | `user/upd.c` | 更新ファイルを FAT / exFAT から探して入れる |
+| `user/crypto.c` `user/tls.c` | 暗号の部品と TLS 1.3 |
+| `user/net.c` | 名前引き、HTTP、ネットからの更新、`net`、`ping` |
+| `user/traffic.c` | 通信を見るアプリ |
 | `win/winrun.c` | .exe / .dll の読み込みと Windows API |
 | `win/seh.h` | Windows の例外処理（C++ の throw / catch） |
 
@@ -124,6 +154,10 @@ python tests/desktop.py                           # デスクトップの操作�
 python tests/update.py                            # 更新: 電源断、固まる版、壊れたファイル、USB メモリの形式
 python tests/updategui.py                         # 更新画面と VirtualBox の USB
 python tests/iso.py                               # インストール用 ISO（先に python build.py --iso）
+python tests/crypto.py                            # 暗号の部品を、公式の例と別の実装に突き合わせる (要 cryptography)
+python tests/net.py                               # ネットワーク: 意地悪な回線、でたらめなパケット、DHCP
+python tests/netupd.py                            # ネットからの更新: 切断、改ざん、違う鍵 (要 openssl)
+python tests/traffic.py                           # 通信を見るアプリ
 python tests/theme.py                             # 色の決まり（明暗の比、直書きの色）
 python tests/vboxdesk.py                          # VirtualBox でのデスクトップとマウス
 ```
@@ -138,7 +172,7 @@ python tests/vboxdesk.py                          # VirtualBox でのデスク�
 - SATA / NVMe などのディスク（起動はできるが `/home` を保存できない。IDE を使う）
 - UEFI 起動
 - USB メモリ以外の USB 機器（USB キーボードなど）、USB ハブ、USB 2 だけの古い機械。UTM では USB サポートをオンにするとキーボードが USB になって使えなくなるので、更新は 2 台目の IDE ディスクで渡す
-- ネットワーク、音、ウィンドウを出す Windows / Linux アプリ（コンソールアプリはデスクトップの端末で動く）
+- 外からの接続の受け付け（サーバー）、IPv6、無線 LAN、音、ウィンドウを出す Windows / Linux アプリ（コンソールアプリはデスクトップの端末で動く）
 - 32bit アプリ、.NET アプリ、未実装の Windows API を使うアプリ（関数名を表示して終了する）
 - 日本語の入力と、端末・文字画面での日本語表示（`?` になる）。Files などの画面では JIS 第 1 水準の漢字まで表示できる
 - Files でのコピー・移動・削除・名前の変更（端末の `cp` `mv` `rm` を使う）

@@ -11,6 +11,7 @@ os.environ["PATH"] = f"{BIN}{os.pathsep}{os.environ['PATH']}"
 KF = "-std=gnu11 -O2 -g0 -ffreestanding -fno-builtin -mno-red-zone -mgeneral-regs-only -fno-stack-protector -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-strict-aliasing -Wall -Wextra -Wno-unused-parameter -Wno-misleading-indentation -Wno-format".split()
 UF = "-std=gnu11 -O2 -g0 -ffreestanding -fno-builtin -mno-red-zone -fno-stack-protector -mno-stack-arg-probe -fno-asynchronous-unwind-tables -fno-strict-aliasing -Wall -Wno-misleading-indentation -Wno-format".split()
 DATA_SECS = 32 * 2048          # area for saved files, 32MB (2 halves)
+ESP, ESP_SECS = 1536, 512      # the small FAT partition with the boot loader for UEFI, in the free space before the first system (sectors 96 to 1535 are for a language, user/inst.c)
 SLOT_SECS = 16 * 2048          # place for the system, 16MB x 2. One of them runs, updates go to the other
 VERSION = os.environ.get("LAMELLA_VERSION") or (R / "VERSION").read_text().split()[0]; NUM = int(os.environ.get("LAMELLA_BUILD") or time.time())   # NUM: larger is newer
 def package(kernel, initrd, note=""):
@@ -78,6 +79,25 @@ def user(name, srcs, base=0x400000):
     run("ld", "-nostdlib", "--disable-dynamicbase", "--disable-high-entropy-va", "--image-base", hex(base), "-e", "_ustart", *objs, "-o", B / f"{name}.pe")
     pe2elf(B / f"{name}.pe", B / name); return B / name
 
+def esp(efi, lba, secs=ESP_SECS):
+    """A FAT12 file system with only EFI/BOOT/BOOTX64.EFI. One cluster is one sector"""
+    fat = bytearray(b"\xf8\xff\xff".ljust(1024, b"\0")); data = bytearray(); first = 1 + 2 * 2 + 4
+    def put(b):   # returns the first cluster
+        c = 2 + len(data) // 512; n = (len(b) + 511) // 512
+        for i in range(c, c + n): v = 0xfff if i == c + n - 1 else i + 1; o = i * 3 // 2; w = fat[o] | fat[o + 1] << 8; w = w & 0xf | v << 4 if i & 1 else w & 0xf000 | v; fat[o:o + 2] = w.to_bytes(2, "little")
+        data.extend(b.ljust(n * 512, b"\0")); return c
+    ent = lambda name, attr, c, size=0: struct.pack("<11sB10xHHHI", name, attr, 0, 0x5c21, c, size)
+    f = put(efi); d = lambda me, up, e: ent(b".".ljust(11), 16, me) + ent(b"..".ljust(11), 16, up) + e
+    b = 2 + len(data) // 512; put(d(b, b + 1, ent(b"BOOTX64 EFI", 32, f, len(efi)))); put(d(b + 1, 0, ent(b"BOOT".ljust(11), 16, b)))
+    bpb = struct.pack("<3s8sHBHBHHBHHHII", b"\xeb\xfe\x90", b"LAMELLA ", 512, 1, 1, 2, 64, secs, 0xf8, 2, 32, 64, lba, 0) + struct.pack("<BBBI11s8s", 0x80, 0, 0x29, 0x4c414d45, b"LAMELLA EFI", b"FAT12   ")
+    r = bpb.ljust(510, b"\0") + b"\x55\xaa" + bytes(fat) * 2 + (ent(b"LAMELLA EFI", 8, 0) + ent(b"EFI".ljust(11), 16, b + 1)).ljust(2048, b"\0") + bytes(data); assert len(r) == (first + len(data) // 512) * 512 <= secs * 512; return r
+
+def mbr(s1, parts):
+    """Partition table: (type, first sector, sectors). They must not overlap, or UEFI ignores the whole table"""
+    m = bytearray(s1)
+    for i, (t, a, n) in enumerate(parts): m[446 + i * 16:462 + i * 16] = struct.pack("<B3sB3sII", 0 if i else 0x80, b"\0\2\0", t, b"\xfe\xff\xff", a, n)
+    return m
+
 def symbols(pe):
     """Table of kernel function names (for the diagnosis screen): count, list of (address, place of the name), names"""
     S = sorted({int(l[0], 16) & 0xffffffff: l[2] for l in (x.split() for x in subprocess.run(["nm", str(pe)], capture_output=True, text=True).stdout.splitlines()) if len(l) == 3 and l[1] in "tT" and l[2][0] not in ".0123456789"}.items()); names = b""; t = struct.pack("<I", len(S))
@@ -86,8 +106,8 @@ def symbols(pe):
 
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
-        o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', *(["-DTRACE"] if os.environ.get("LAMELLA_TRACE") else []), "-c", R / "kernel" / s, "-o", o); objs.append(o)
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "sd.c", "acpi.c", "shm.c", "smp.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
+        o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', *(["-DTRACE"] if os.environ.get("LAMELLA_TRACE") else []), *(["-DPROF"] if os.environ.get("LAMELLA_PROF") else []), "-c", R / "kernel" / s, "-o", o); objs.append(o)
     (B / "ksyms.bin").write_bytes(struct.pack("<I", 0)); (B / "ksyms.S").write_text('.section .rdata,"dr"\n.balign 8\n.globl ksyms\nksyms: .incbin "build/ksyms.bin"\n'); objs.append(B / "k_syms.o")
     for _ in range(2):   # The first pass finds the addresses, the second puts in the table (it comes after .text, so addresses do not change)
         run("gcc", "-c", B / "ksyms.S", "-o", B / "k_syms.o"); kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart"); s = symbols(B / "kernel.pe"); same = s == (B / "ksyms.bin").read_bytes(); (B / "ksyms.bin").write_bytes(s)
@@ -133,7 +153,7 @@ def main():
         files["linux/busybox"] = (0o755, bb.read_bytes())
         for a in "awk ar bunzip2 bzcat bzip2 chgrp chown comm cpio dc diff dos2unix egrep expand expr fgrep fold ftpget getopt groups gunzip gzip id ipcalc less logger logname md5sum mkfifo mktemp nc nice nohup nslookup od paste patch pgrep pidof pkill readlink realpath renice setsid sha1sum sha512sum split stty tac tar timeout truncate tty unexpand unix2dos unxz unzip vi watch wget whoami xz xzcat zcat".split():
             if "bin/" + a not in files: files["linux/" + a] = "busybox"   # common commands that Lamella does not have
-    if "--test" in sys.argv: files["bin/xtest"] = (0o755, user("xtest", ["user/ulib.c", "tests/xtest.c"]).read_bytes())
+    if "--test" in sys.argv: files["bin/xtest"] = (0o755, user("xtest", ["user/ulib.c", "tests/xtest.c"]).read_bytes()); files["bin/smptest"] = (0o755, user("smptest", ["user/ulib.c", "tests/smptest.c"]).read_bytes())
     for f in sorted((R / "extra").glob("*")) if "--test" in sys.argv else []: files[f"extra/{f.name}"] = (0o755, f.read_bytes())
     def tarball(files):
         t = io.BytesIO()
@@ -158,17 +178,18 @@ def main():
     a = 2048; b = a + SLOT_SECS; dl = b + SLOT_SECS      # slot 0, slot 1, saved files
     struct.pack_into("<7I", s2, 4, a, b, SLOT_SECS, 0, 0, dl, DATA_SECS)
     c = struct.pack("<4s4I", b"LAMB", 1, 0, 0xffffffff, 0); c += struct.pack("<I", ~sum(struct.unpack("<5I", c)) & 0xffffffff)   # boot record
-    s1[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\2\0", 0x83, b"\xfe\xff\xff", 1, dl + DATA_SECS - 1)
+    run("gcc", *KF, "-Os", "-c", "boot/efi.c", "-o", B / "efi.o"); run("ld", "--subsystem", "10", "--dynamicbase", "-e", "efi_main", "--image-base", "0x180000000", "-s", B / "efi.o", "-o", B / "bootx64.efi"); efi = (B / "bootx64.efi").read_bytes(); ep = esp(efi, ESP)
+    raw = s1; s1 = mbr(s1, [(0x83, a, dl + DATA_SECS - a), (0xef, ESP, ESP_SECS)])
     if "--iso" in sys.argv:
-        sys.path.insert(0, str(R / "tools")); import mkiso; m = bytearray(s1); m[446:462] = struct.pack("<B3sB3sII", 0x80, b"\0\2\0", 0x83, b"\xfe\xff\xff", 1, dl + DATA_SECS - 1)
-        head = bytes(m) + bytes(s2).ljust(55 * 512, b"\0") + c.ljust(1024, b"\0")   # the first 57 sectors that the installer writes to the disk
-        live = package(kernel, tarball({**files, "lamella/boot.bin": (0o644, head)}), (R / "NEWS").read_text(encoding="utf8").strip()); o = B / f"lamella-{VERSION}.iso"
-        o.write_bytes(mkiso.make(s1, s2, cd, live, (R / "tools/iso-readme.txt").read_bytes(), DATA_SECS)); print(f"OK {o}  {o.stat().st_size // 1024}KB")
+        sys.path.insert(0, str(R / "tools")); import mkiso
+        head = bytes(s1) + bytes(s2).ljust(55 * 512, b"\0") + c.ljust(1024, b"\0")   # the first 57 sectors that the installer writes to the disk
+        live = package(kernel, tarball({**files, "lamella/boot.bin": (0o644, head), "lamella/boot.esp": (0o644, ep)}), (R / "NEWS").read_text(encoding="utf8").strip()); o = B / f"lamella-{VERSION}.iso"
+        o.write_bytes(mkiso.make(lambda n, e, k: mbr(raw, [(0x17, 1, e - 1), (0xef, e, k)]), s2, cd, lambda e: esp(efi, e).ljust(ESP_SECS * 512, b"\0"), live, (R / "tools/iso-readme.txt").read_bytes(), DATA_SECS)); print(f"OK {o}  {o.stat().st_size // 1024}KB")
     img = B / ("test.img" if "--test" in sys.argv else "lamella.img"); keep = False; sup = b""; size = (dl + DATA_SECS) * 512
     if img.exists() and "--clean" not in sys.argv:      # keep saved files when building again
         with open(img, "rb") as f: f.seek(64 * 512); sup = f.read(17 * 512); f.seek(512 + 4 + 20); keep = b"LAMFS1" in (sup[:6], sup[4096:4102]); sup, keep = (sup, True) if keep else (b"", struct.unpack("<II", f.read(8)) == (dl, DATA_SECS))
     head = bytearray(dl * 512)
-    for at, d in ((0, bytes(s1) + bytes(s2)), (56, c), (64, sup), (a, pkg)): head[at * 512:at * 512 + len(d)] = d
+    for at, d in ((0, bytes(s1) + bytes(s2)), (56, c), (64, sup), (ESP, ep), (a, pkg)): head[at * 512:at * 512 + len(d)] = d
     with open(img, "r+b" if keep else "wb") as f:   # never touches the area for saved files
         big = max([int(x[7:]) << 20 for x in sys.argv if x.startswith("--disk=")] + [img.stat().st_size, size])
         if big > size: subprocess.run(["fsutil", "sparse", "setflag", str(img)], stdout=subprocess.DEVNULL)   # only take up what is really used

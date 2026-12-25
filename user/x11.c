@@ -2,7 +2,8 @@
 // All programs share this one process. The contents of a top window live in one shared picture (like those of our own apps), and windows inside it draw into the same picture.
 #include "gui.h"
 enum { MAXC=64, MAXR=512, ROOT=0x20, CMAP=0x21, VIS=0x22, OUTMAX=64<<20 };
-enum { T_WIN=1, T_PIX, T_GC, T_FONT, T_CUR, T_CM };
+enum { T_WIN=1, T_PIX, T_GC, T_FONT, T_CUR, T_CM, T_SHM };
+struct shm { u8*p; u64 n; };                                                        // Memory shared with a program (MIT-SHM)
 struct sel { struct sel*next; int c; u32 mask; };
 struct prop { struct prop*next; u32 atom,type; int fmt; u32 n; u8*d; };
 struct top { struct top*next; struct win*w; int id,ser,ef,open,ox,oy,bw,bh,dirty; u32*px; u64 sz; struct rect d; };   // ox,oy: where the contents are on the screen
@@ -141,7 +142,7 @@ static void show(struct win*w){
   if(w->map) return; w->map=1; if(w->up==&root&&!w->ionly){ if(!w->over){ u32 st[2]={1,0},fr[4]={1,1,32,1}; setprop(w,A("WM_STATE"),A("WM_STATE"),32,0,(u8*)st,8); setprop(w,A("_NET_FRAME_EXTENTS"),6,32,0,(u8*)fr,16); } if(openw(w)){ w->map=0; return; } }
   u8 r[32]={19}; r32(8)=wid(w); r[12]=w->over; r32(4)=wid(w); deliver(w,1<<17,r); r32(4)=wid(w->up); deliver(w->up,1<<19,r); if(!viewable(w)) return; if(w->up==&root) configured(w); u8 v[32]={15}; *(u32*)(v+4)=wid(w); deliver(w,1<<16,v); allof(w); cross(); }
 static void freegc(struct gc*g){ unpix(g->tile); unpix(g->stip); unpix(g->clipm); free(g->cl); free(g); }
-static void drop(struct res*x){ int t=x->type; void*p=x->p; if(t==T_WIN){ destroy(p); return; } forget(x->id); if(t==T_PIX) unpix(p); else if(t==T_GC) freegc(p); }
+static void drop(struct res*x){ int t=x->type; void*p=x->p; if(t==T_WIN){ destroy(p); return; } forget(x->id); if(t==T_PIX) unpix(p); else if(t==T_GC) freegc(p); else if(t==T_SHM){ struct shm*s=p; SC(67,s->p,0,0,0); free(s); } }
 static void bye(int c){
   close(C[c].fd); C[c].fd=-1; free(C[c].in); free(C[c].out); C[c].in=C[c].out=NULL; if(G_.on&&G_.c==c) ungrab();
   for(int i=0;i<1024;i++) for(struct res*x=H[i];x;){ if(x->type==T_WIN||x==NULL){ struct win*w=x->p; for(struct sel**q=&w->sel;*q;) if((*q)->c==c){ struct sel*s=*q; *q=s->next; free(s); } else q=&(*q)->next; } x=x->next; }
@@ -176,6 +177,14 @@ static u32*bits(const u8*q,int fmt,int depth,int w,int h,int pad,struct gc*g,u32
 static int source(u32 id,int x,int y,int w,int h,u32*o){   // Reads a part of a drawable. What is outside becomes 0
   struct win*sw_=get(id,T_WIN); struct surf s; int W,H_; if(sw_){ int a,b; struct win*t=topw(sw_); if(!t||!t->t||!t->t->px){ memset(o,0,(u64)w*h*4); return 0; } absin(sw_,&a,&b); s=(struct surf){t->t->px,t->t->bw}; x+=a; y+=b; W=t->t->bw; H_=t->t->bh; } else { struct pix*p=get(id,T_PIX); if(!p) return -1; s=(struct surf){p->px,p->w}; W=p->w; H_=p->h; }
   for(int j=0;j<h;j++){ int yy=y+j,a=MAX(0,-x),b=MIN(w,W-x); u32*q=o+(i64)j*w; if(yy<0||yy>=H_||a>=b){ memset(q,0,w*4); continue; } memset(q,0,a*4); memcpy(q+a,s.px+(i64)yy*s.stride+x+a,(b-a)*4); if(b<w) memset(q+b,0,(w-b)*4); } return 0; }
+// The pictures of a program are read straight from its memory. A size that goes past the end of that memory is refused
+static void shm(int ci,const u8*r,u32 len){
+  struct cl*c=&C[ci]; int op=r[1]; if(op==0){ u8*q=rep(c,0); q[1]=0; *(u16*)(q+8)=1; *(u16*)(q+10)=1; q[16]=2; return; } if(len<8){ err(c,16,0,134); return; }
+  if(op==1){ u64 b[14]; int id=r32(8); if(len<16||SC(31,id,2,b,0)<0){ err(c,130,r32(4),134); return; } i64 m=SC(30,id,0,010000,0); if(m<0&&m>-4096){ err(c,10,id,134); return; } struct shm*s=malloc(sizeof*s); s->p=(u8*)m; s->n=b[6]; put(r32(4),T_SHM,ci,s); return; }
+  if(op==2){ struct res*x=find(r32(4),T_SHM); if(!x){ err(c,130,r32(4),134); return; } drop(x); return; }
+  if(op!=3){ err(c,op==4||op==5?17:1,0,134); return; } if(len<40){ err(c,16,0,134); return; } struct shm*s=get(r32(32),T_SHM); if(!s){ err(c,130,r32(32),134); return; } struct gc*g=dgc(c,r,134,4,8); if(!g) return;
+  u32 tw=r16(12),th=r16(14),sx=r16(16),sy=r16(18),w=r16(20),h=r16(22); u64 off=r32(36); if(r[28]<24||r[29]!=2||sx+w>tw||sy+h>th||off>s->n||(u64)tw*th*4>s->n-off||(off&3)){ err(c,2,0,134); return; } if(w&&h) blit(g,(u32*)(s->p+off)+(u64)sy*tw+sx,tw,i16_(24),i16_(26),w,h);
+  if(r[30]){ u8 e[32]={65}; *(u32*)(e+4)=r32(4); *(u16*)(e+8)=3; e[10]=134; *(u32*)(e+12)=r32(32); *(u32*)(e+16)=r32(36); event(ci,e); } }
 static void request(int ci,u8*r,u32 len){
   struct cl*c=&C[ci]; int op=r[0]; struct win*w=NULL; struct gc*g; u8*q; if((op>=2&&op<=15&&op!=5&&op!=9&&op!=11&&op!=14)||(op>=18&&op<=21)||op==5||op==9||op==11||op==61){ w=get(r32(4),T_WIN); if(!w){ err(c,3,r32(4),op); return; } }
   switch(op){
@@ -202,7 +211,7 @@ static void request(int ci,u8*r,u32 len){
   case 38: { int x,y,a,b; struct win*k=get(r32(4),T_WIN); if(!k){ err(c,3,r32(4),op); return; } absroot(k,&x,&y); struct win*u=under(mx,my,&a,&b); while(u&&u->up!=k) u=u->up; u8*r=rep(c,0); r[1]=1; r32(8)=ROOT; r32(12)=wid(u); r16(16)=mx; r16(18)=my; r16(20)=mx-x; r16(22)=my-y; r16(24)=mods|btns; break; }
   case 39: rep(c,0); break; case 40: { struct win*a=get(r32(4),T_WIN),*b=get(r32(8),T_WIN); if(!a||!b){ err(c,3,r32(4),op); return; } int ax,ay,bx,by,x=i16_(12),y=i16_(14); absroot(a,&ax,&ay); absroot(b,&bx,&by); u8*r=rep(c,0); r[1]=1; x+=ax-bx; y+=ay-by; r16(12)=x; r16(14)=y; for(struct win*k=b->kid;k;k=k->next) if(k->map&&x>=k->x&&y>=k->y&&x<k->x+k->w&&y<k->y+k->h) r32(8)=wid(k); break; }
   case 41: break; case 42: { u32 f=r32(4); setfocus(f==1?&root:f?get(f,T_WIN):NULL); break; } case 43: { u8*r=rep(c,0); r[1]=1; r32(8)=focus?wid(focus):1; break; } case 44: rep(c,8); break;
-  case 45: put(r32(4),T_FONT,ci,NULL); break; case 46: case 60: case 54: case 95: case 79: { struct res*x=find(r32(4),0); if(x&&x->type!=T_WIN) drop(x); break; }
+  case 45: put(r32(4),T_FONT,ci,NULL); break; case 46: case 60: case 54: case 95: case 79: { struct res*x=find(r32(4),0); if(x&&x->type!=T_WIN&&x->type!=T_SHM) drop(x); break; }
   case 47: { u8*r=rep(c,28); for(int o=8;o<=24;o+=16){ r16(o+2)=8; r16(o+4)=8; r16(o+6)=12; r16(o+8)=4; } r16(40)=32; r16(42)=255; r16(44)=32; r[51]=1; r16(52)=12; r16(54)=4; break; }
   case 48: { int n=(len-8)/2-(r[1]&1); u8*r=rep(c,0); r16(8)=r16(12)=12; r16(10)=r16(14)=4; r32(16)=r32(24)=n*8; break; } case 49: { u8*r=rep(c,6); r16(8)=1; memcpy(r+32,"\5fixed",6); break; } case 50: { u8*r=rep(c,28); (void)r; break; } case 51: break; case 52: rep(c,0); break;
   case 53: { struct pix*p=newpix(r16(12),r16(14),r[1]); if(!p){ err(c,11,r32(4),op); return; } put(r32(4),T_PIX,ci,p); break; }
@@ -226,7 +235,7 @@ static void request(int ci,u8*r,u32 len){
   case 84: { u32 p=(r16(8)>>8)<<16|(r16(10)>>8)<<8|r16(12)>>8; u8*r=rep(c,0); rgb16(r,8,p); r32(16)=p; break; } case 85: { u32 p=named(r+12,r16(8)); u8*r=rep(c,0); r32(8)=p; rgb16(r,12,p); rgb16(r,18,p); break; } case 92: { u32 p=named(r+12,r16(8)); u8*r=rep(c,0); rgb16(r,8,p); rgb16(r,14,p); break; }
   case 91: { int n=(len-8)/4; q=r+8; u32*v=(u32*)q; u8*r=rep(c,n*8); r16(8)=n; for(int i=0;i<n;i++) rgb16(r,32+i*8,v[i]); break; }
   case 93: case 94: put(r32(4),T_CUR,ci,NULL); break; case 96: break; case 97: { int a=r16(8),b=r16(10); u8*r=rep(c,0); r16(8)=a; r16(10)=b; break; }
-  case 98: { int n=r16(4),big=n==12&&!memcmp(r+8,"BIG-REQUESTS",12); if(debug) eprintf("x11: asks for %.*s\n",n,r+8),write(2,r+8,n),write(2,"\n",1); u8*r=rep(c,0); r[8]=big; r[9]=big?133:0; break; } case 99: { u8*r=rep(c,13); r[1]=1; memcpy(r+32,"\14BIG-REQUESTS",13); break; } case 133: { c->big=1; u8*r=rep(c,0); r32(8)=4<<20; break; }
+  case 98: { int n=r16(4),big=n==12&&!memcmp(r+8,"BIG-REQUESTS",12),sm=n==7&&!memcmp(r+8,"MIT-SHM",7); if(debug) eprintf("x11: asks for %.*s\n",n,r+8),write(2,r+8,n),write(2,"\n",1); u8*r=rep(c,0); r[8]=big|sm; r[9]=big?133:sm?134:0; r[10]=sm?65:0; r[11]=sm?130:0; break; } case 99: { u8*r=rep(c,21); r[1]=2; memcpy(r+32,"\14BIG-REQUESTS\7MIT-SHM",21); break; } case 134: shm(ci,r,len); break; case 133: { c->big=1; u8*r=rep(c,0); r32(8)=4<<20; break; }
   case 100: case 102: case 104: case 105: case 107: case 109: case 111: case 112: case 113: case 114: case 115: case 127: break; case 101: { int f=r[4],n=r[5]; u8*r=rep(c,n*8); r[1]=2; for(int i=0;i<n;i++) r32(32+i*8)=keysym(f+i,0),r32(36+i*8)=keysym(f+i,1); break; }
   case 103: { u8*r=rep(c,20); r[1]=1; break; } case 106: { u8*r=rep(c,0); r16(8)=r16(10)=1; r16(12)=4; break; } case 108: rep(c,0); break; case 110: rep(c,0); break; case 116: rep(c,0); break; case 117: { u8*r=rep(c,8); r[1]=5; for(int i=0;i<5;i++) r[32+i]=i+1; break; } case 118: rep(c,0); break;
   case 119: { u8*r=rep(c,16); r[1]=2; static const u8 m[16]={50,62,66,0,37,105,64,108,0,0,0,0,133,134,0,0}; memcpy(r+32,m,16); break; }

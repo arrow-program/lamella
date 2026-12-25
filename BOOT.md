@@ -39,7 +39,7 @@ The QR code holds only the step number, the version, the address and the name of
 ## BIOS (pink)
 
 <a name="f0"></a>
-### F0 Firmware (BIOS)
+### F0 Firmware (BIOS or UEFI)
 
 The time from power on until Lamella starts to run. Lamella cannot make this shorter.
 
@@ -52,6 +52,14 @@ The time from power on until Lamella starts to run. Lamella cannot make this sho
 
 - `status 00`: the disk could be read, but the contents are damaged. Install again
 - Anything else: the disk cannot be read. `status` is the number from the BIOS. Check the disk settings of the virtual machine, or the disk and the cable of a real one
+
+With UEFI, these are shown as `Lamella cannot start:` and the reason:
+
+- `the system is damaged`, `no usable system was found`: install again
+- `the firmware keeps memory that Lamella needs`: this PC cannot start Lamella with UEFI. If it has a BIOS mode (CSM, Legacy), try that
+- If the firmware says that nothing can be started, or shows a security error: turn Secure Boot off
+
+Hold O while it starts to use the other version (with BIOS: Shift).
 
 <a name="b1"></a>
 ### B1 Kernel
@@ -93,7 +101,7 @@ Measures the speed of the clock. It cannot go on if the timer does not answer.
 <a name="k4"></a>
 ### K4 Disk
 
-Looks for the disk and reads the table of saved changes. Only IDE disks are supported for now.
+Looks for the disk and reads the table of saved changes. IDE, SATA (AHCI) and NVMe disks can be used. If a SATA or NVMe disk is not found, look for RAID, RST or VMD in the settings of the firmware and choose AHCI.
 
 <a name="k5"></a>
 ### K5 System files

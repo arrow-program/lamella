@@ -51,7 +51,7 @@ struct filt { u32 skip; u64 left; int keep; u32 g; }; void(*upd_part)(u32 group,
 static int keepb(struct filt*f,const u8*b){ if(f->left){ f->left--; return f->keep; } if(!b[0]) return 1; char n[260]={0}; int l=0; if(b[345]){ memcpy(n,b+345,155); l=strlen(n); n[l++]='/'; } memcpy(n+l,b,100); u64 z=0; for(int i=124;i<136&&b[i];i++) if(b[i]>='0'&&b[i]<='7') z=z*8+b[i]-'0'; f->left=(z+511)/512; f->g=upd_group(n); return f->keep=!(f->g&(f->skip|G_BOOT)); }
 const char*upd_put(struct upd*u,int fd,u64 base,u32 skip,void(*cb)(int,const char*)){
   struct uhdr h=u->h; u64 n=total(&h),ks=512*(1+(u64)h.ksecs),out=ks; if(h.proto!=1) return "this update needs a newer boot loader"; if(n>16*1024*1024) return "the file is too large"; struct sha s; u8 d[32]; u32 sum=0,sum2=0;
-  memset(buf,0,512); if(pwrite(fd,buf,512,base)!=512) return "cannot write to the system disk (an IDE disk is needed)";   // First mark it as not complete
+  memset(buf,0,512); if(pwrite(fd,buf,512,base)!=512) return "cannot write to the system disk";   // First mark it as not complete
   struct filt f={skip}; hsum(&s,h); for(u64 o=512;o<n;){ u64 m=MIN(65536,n-o); if(uread(u,buf,m,o)) return "cannot read the update file"; sha_add(&s,buf,m); for(u64 i=0;i<m;i+=512){ if(o+i>=ks){ if(!keepb(&f,buf+i)) continue; out+=512; } for(int q=0;q<128;q++) sum+=((u32*)(buf+i))[q]; } o+=m; cb(o*30/n,"Checking"); }   // 1: check the source file and decide how much to write
   sha_end(&s,d); if(memcmp(d,u->h.sha,32)) return "the update file is damaged";
   h.isecs=(out-ks)/512; h.ibytes=out-ks; h.sum=sum; h.skip=skip; memset(h.sig,0,64); hsum(&s,h); f=(struct filt){skip}; u64 w=512;

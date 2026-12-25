@@ -16,14 +16,18 @@ class VM:
     def __init__(s, img=None, mem=128, copy=True, extra=(), drive=None, grow=0):
         s.dir = pathlib.Path(tempfile.mkdtemp(prefix="lamella-")); s.img = pathlib.Path(img or R / "build/test.img")
         if copy: (sparse(s.img, s.dir / "t.img", grow << 20) if grow else shutil.copy(s.img, s.dir / "t.img")); s.img = s.dir / "t.img"   # grow: a large disk (MB)
-        ps = []
-        for _ in range(2):
-            k = socket.socket(); k.bind(("127.0.0.1", 0)); ps.append(k)
-        a, b = [k.getsockname()[1] for k in ps]; [k.close() for k in ps]
-        s.t0 = time.time()
-        s.p = subprocess.Popen([R / "tools/qemu/qemu-system-x86_64.exe", "-m", str(mem), *(drive or ("-drive", f"file={s.img},format=raw,if=ide")), "-display", "none", "-no-reboot", "-net", "none", "-d", "cpu_reset", "-D", s.dir / "cpu.log", *extra,
-            "-serial", f"tcp:127.0.0.1:{a},server=on,wait=on", "-monitor", f"tcp:127.0.0.1:{b},server=on,wait=off"], stderr=subprocess.PIPE)
-        s.s, s.m = s.conn(a), s.conn(b); s.out = ""
+        for again in (1, 1, 1, 0):   # another VM may take the port in between: then try with new ones
+            ps = []
+            for _ in range(2):
+                k = socket.socket(); k.bind(("127.0.0.1", 0)); ps.append(k)
+            a, b = [k.getsockname()[1] for k in ps]; [k.close() for k in ps]
+            s.t0 = time.time()
+            s.p = subprocess.Popen([R / "tools/qemu/qemu-system-x86_64.exe", "-m", str(mem), *(drive or ("-drive", f"file={s.img},format=raw,if=ide")), *(("-smp", os.environ["LAMELLA_SMP"]) if os.environ.get("LAMELLA_SMP") else ()), "-display", "none", "-no-reboot", "-net", "none", "-d", "cpu_reset", "-D", s.dir / "cpu.log", *extra,
+                "-serial", f"tcp:127.0.0.1:{a},server=on,wait=on", "-monitor", f"tcp:127.0.0.1:{b},server=on,wait=off"], stderr=subprocess.PIPE)
+            try: s.s, s.m = s.conn(a), s.conn(b); break
+            except RuntimeError as e:
+                if not again or "in use" not in str(e): raise
+        s.out = ""
     def conn(s, port):
         for _ in range(100):
             try: return socket.create_connection(("127.0.0.1", port), 1)
@@ -46,6 +50,7 @@ class VM:
     def esc(s): s.m.sendall(b"sendkey esc\n")
     def boot(s, t=25):
         """Waits for the shell. From the CD the installer would open: Esc asks for the shell instead"""
+        if getattr(s, "uefi", None): s.until("Loading version", t)   # Esc before this would open the settings of the firmware
         if getattr(s, "cd", None) or any(".iso" in str(a) for a in getattr(getattr(s, "p", None), "args", [])):
             end = time.time() + t
             while True:
@@ -63,6 +68,10 @@ class VM:
         L = [re.sub(rf"(echo |cho |ho |o | )?@@{s.n}''=\$\?(@@)?", "", x) if x not in cmd.split("\n") and "lamella:" not in x else x for x in L]; echo = cmd.split("\n")
         while L and echo and L[0].removeprefix("> ") == echo[0]: L.pop(0); echo.pop(0)
         return "\n".join(x for x in L if "lamella:" not in x and not (x and f"echo @@{s.n}''=$?@@".endswith(x))).strip()
+    def run1(s, cmd, t=15):
+        """Like run, for commands on one line: nothing is typed while the command runs, so its output stays clean"""
+        s.n = getattr(s, "n", 0) + 1; s.send(f"{cmd}; echo @@{s.n}''=$?@@\n"); r = s.until(rf"@@{s.n}=(\d+)@@", t); s.until(r"# (\x1b\[K)?", 5)
+        r = re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", r).replace("\r\n", "\n").replace(" \r", ""); return r.rsplit("''=$?@@", 1)[-1].strip()
     def mon(s, c): s.m.sendall((c + "\n").encode()); time.sleep(.3)
     def shot(s, path): s.mon(f"screendump {str(path)} -f png".replace("\\", "/")); time.sleep(.5)
     def close(s):

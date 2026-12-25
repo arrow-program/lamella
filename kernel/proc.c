@@ -1,33 +1,33 @@
 // Processes: scheduler / fork, clone / exec (ELF, #!, MZ) / wait / signals
 #include "k.h"
 struct task *current,*tasks; u64 ticks; int poll_chan,resched; static int next_pid=1; static struct task *reap,*init_task;
-static u64 percpu[2]; static struct task boot_task;
+static struct task boot_task;
 void switch_stack(u64*,u64); void ret_from_fork(void); void syscall_entry(void);
+void cpu_msrs(int c){ wrmsr(MSR_KGS,(u64)&cpus[c]); wrmsr(0xc0000081,0x08ULL<<32); wrmsr(0xc0000082,(u64)syscall_entry); wrmsr(0xc0000084,0x47700); }   // Clears IF,DF,TF,AC,NT and so on
+int fpu_n=512;
+void fpu_init(void){   // Turn on AVX if the CPU has it. AVX-512 stays off: it would make every switch slower
+  u32 a=1,b,c=0,d; __asm__ volatile("cpuid":"+a"(a),"=b"(b),"+c"(c),"=d"(d)); if((c>>26&5)!=5) return; u64 r; __asm__ volatile("mov %%cr4,%0; or $0x40000,%0; mov %0,%%cr4":"=r"(r)); __asm__ volatile("xsetbv"::"a"(7),"d"(0),"c"(0));
+  a=13; c=0; __asm__ volatile("cpuid":"+a"(a),"=b"(b),"+c"(c),"=d"(d)); if(b>832||b<=512){ __asm__ volatile("xsetbv"::"a"(3),"d"(0),"c"(0)); return; } fpu_n=b; }
+void fpu_reset(void){ u8*f=FPU(current); memset(f,0,832); *(u16*)f=0x37f; *(u32*)(f+24)=0x1f80; fpu_load(f); }   // As a program expects it when it starts
 void sched_init(void){
-  current=&boot_task; boot_task.state=RUN; __asm__ volatile("fninit; fxsave (%0)"::"r"(FPU(&boot_task)):"memory");
-  wrmsr(MSR_KGS,(u64)percpu); wrmsr(0xc0000081,0x08ULL<<32); wrmsr(0xc0000082,(u64)syscall_entry); wrmsr(0xc0000084,0x47700);  // Clears IF,DF,TF,AC,NT and so on
+  fpu_init(); current=&boot_task; boot_task.state=RUN; fpu_reset();
+  cpus[0].cur=current; cpu_msrs(0);
 }
 struct task *find_task(int pid){ for(struct task*t=tasks;t;t=t->next) if(t->pid==pid) return t; return NULL; }
 static void task_free(struct task*t){ for(struct task**p=&tasks;*p;p=&(*p)->next) if(*p==t){ *p=t->next; break; } free_pages(V2P(t->kstack)); kfree(t); }
 void finish_switch(void){ if(reap&&reap!=current){ struct task*t=reap; reap=NULL; task_free(t); } }
 // Run what was just woken (hot) first. After using a whole tick it is normal again, and at every tick (sched_fair) all are treated the same, so nothing else ever stops
-static struct task*pick(struct task*p,int hot){ for(struct task*t=p->next?p->next:tasks,*s=t;t;){ if(t->state==RUN&&(!hot||t->hot)) return t; t=t->next?t->next:tasks; if(t==s) break; } return NULL; }
+static struct task*pick(struct task*p,int hot){ for(struct task*t=p->next?p->next:tasks,*s=t;t;){ if(t->state==RUN&&(!hot||t->hot)&&(!t->on||t==p)) return t; t=t->next?t->next:tasks; if(t==s) break; } return NULL; }
 static void sched(int hot){
-  struct task*p=current,*n; resched=0;
-  for(;;){
-    n=hot?pick(p,1):NULL; if(!n) n=pick(p,0);
-    if(n) break;
-    fs_tick(1); __asm__ volatile("sti; hlt; cli"); resched=0; hot=1;
-  }
-  if(n==p) return;
-  __asm__ volatile("fxsave (%0)"::"r"(FPU(p)):"memory"); __asm__ volatile("fxrstor (%0)"::"r"(FPU(n)));
-  current=n; if(n->mm!=p->mm||!n->mm) mm_switch(n->mm);
-  wrmsr(MSR_FS,n->fs); wrmsr(MSR_GS,n->gs); percpu[0]=n->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
-  switch_stack(&p->rsp,n->rsp); finish_switch();
+  struct task*p=current,*n,*id=cpus[cpu].idlet; resched=0; n=hot||p==id?pick(p,1):NULL; if(!n) n=pick(p,0); if(!n) n=id; if(n==p) return;
+  if(p!=id) fpu_save(FPU(p)); if(n!=id) fpu_load(FPU(n)); p->on=0; n->on=n==id?0:cpu+1; n->last=cpu; current=cpus[cpu].cur=n; if(ncpu>1&&(p==id||n==id)) core_tick(n!=id);
+  if(n!=id){ if(n->mm!=cpus[cpu].mm||!n->mm) mm_switch(n->mm); wrmsr(MSR_FS,n->fs); wrmsr(MSR_GS,n->gs); }   // With nothing to do, the memory stays visible: often the same program goes on
+  cpus[cpu].kstack=n->kstack+(PGSZ<<KSTK); set_kstack(cpus[cpu].kstack); switch_stack(&p->rsp,n->rsp); finish_switch();
 }
+void sched_idle(void){ sched(1); }
 void schedule(void){ sched(1); }
 void sched_fair(void){ current->hot=0; sched(0); }
-static void up(struct task*t){ t->state=RUN; t->chan=NULL; t->hot=1; resched=1; }
+static void up(struct task*t){ t->state=RUN; t->chan=NULL; t->hot=1; resched=1; smp_kick(t); }
 static int nap(void*c,u64 dl,u64 ns){
   if(sig_pending()) return -EINTR;
   struct task*t=current; t->chan=c; t->wake=dl; t->wns=ns; t->timedout=0; t->state=SLEEP; if(ns) timer_arm(); schedule(); t->chan=NULL; t->wake=t->wns=0;
@@ -46,9 +46,9 @@ static int is_stop(int s){ return s==SIGSTOP||s==SIGTSTP||s==SIGTTIN||s==SIGTTOU
 int sig_pending(void){ return current->killed||(current->pending&~current->blocked); }
 void send_sig(struct task*t,int s){
   if(!s||t->state==ZOMBIE) return;
-  if(s==SIGCONT||s==SIGKILL){ for(struct task*q=tasks;q;q=q->next) if(q->tgid==t->tgid&&q->state==STOPPED){ q->state=RUN; q->stopsig=0; } }
+  if(s==SIGCONT||s==SIGKILL){ for(struct task*q=tasks;q;q=q->next) if(q->tgid==t->tgid&&q->state==STOPPED){ q->state=RUN; q->stopsig=0; smp_kick(q); } }
   u64 h=t->sig->a[s].handler; if(s!=SIGKILL&&s!=SIGSTOP){ if((h==1||(h==0&&dfl_ignore(s)))&&!(t->blocked&SIGBIT(s))) return; if(t==init_task&&h==0) return; }
-  t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))) up(t);
+  t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))) up(t); else if(t->on&&t!=current) smp_kick(t);
 }
 static void send_proc(struct task*l,int s){ // To a thread of the group that can take it
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE&&!(t->blocked&SIGBIT(s))){ send_sig(t,s); return; }
@@ -67,7 +67,8 @@ struct sigframe { u64 ret; struct { u64 flags,link,sp; u32 sf,p; u64 ssz; u64 g[
 static int push_frame(struct regs*r,int s){
   struct sigact*a=&current->sig->a[s]; struct sigframe*f=kmalloc(sizeof*f); if(!f) return -1; u64 sp=r->rsp-128;
   if((a->flags&0x08000000)&&current->alt_size&&!(r->rsp>current->alt_sp&&r->rsp<=current->alt_sp+current->alt_size)) sp=current->alt_sp+current->alt_size;
-  u64 fp=(sp-512)&~15ULL; __asm__ volatile("fxsave (%0)"::"r"(FPU(current)):"memory"); if(copy_to_user(fp,FPU(current),512)) goto bad;
+  u64 fp=(sp-fpu_n-8)&~63ULL; fpu_save(FPU(current)); if(copy_to_user(fp,FPU(current),fpu_n)) goto bad;
+  if(fpu_n>512){ struct { u32 m,ext; u64 feat; u32 n,p[7]; } w={0x46505853,fpu_n+4,7,fpu_n,{0}}; u32 end=0x46505845; if(copy_to_user(fp+464,&w,48)||copy_to_user(fp+fpu_n,&end,4)) goto bad; f->uc.flags=1; }   // Same marks as in Linux
   sp=((fp-sizeof*f)&~15ULL)-8;
   f->ret=a->restorer; f->uc.sp=current->alt_sp; f->uc.sf=current->alt_size?0:2; f->uc.ssz=current->alt_size;
   u64 g[23]={r->r8,r->r9,r->r10,r->r11,r->r12,r->r13,r->r14,r->r15,r->rdi,r->rsi,r->rbp,r->rbx,r->rdx,r->rax,r->rcx,r->rsp,r->rip,r->rflags,r->cs|((u64)r->ss<<48),r->err,r->vec,0,fault_addr};
@@ -85,7 +86,7 @@ i64 sig_return(struct regs*r){
   r->r8=g[0]; r->r9=g[1]; r->r10=g[2]; r->r11=g[3]; r->r12=g[4]; r->r13=g[5]; r->r14=g[6]; r->r15=g[7]; r->rdi=g[8]; r->rsi=g[9]; r->rbp=g[10]; r->rbx=g[11]; r->rdx=g[12]; r->rax=g[13]; r->rcx=g[14]; r->rsp=g[15]; r->rip=g[16];
   r->rflags=(g[17]&0xcd5)|0x202; r->cs=0x23; r->ss=0x1b; if(r->rip>=UTOP) r->rip=0;
   current->blocked=f->uc.mask&~(SIGBIT(SIGKILL)|SIGBIT(SIGSTOP));
-  if(f->uc.fp&&!copy_from_user(FPU(current),f->uc.fp,512)){ *(u32*)((u8*)FPU(current)+24)&=0xffff; __asm__ volatile("fxrstor (%0)"::"r"(FPU(current))); }
+  u8*x=FPU(current); if(f->uc.fp){ if(copy_from_user(x,f->uc.fp,512)) memset(x,0,832),*(u16*)x=0x37f,*(u32*)(x+24)=0x1f80; u64 have=*(u32*)(x+464)==0x46505853&&fpu_n>512&&!copy_from_user(x+512,f->uc.fp+512,fpu_n-512)?*(u64*)(x+512)&7:3; memset(x+512,0,64); *(u64*)(x+512)=have; *(u32*)(x+24)&=0xffff; fpu_load(x); }   // Nothing the program put there may make the kernel stop
   kfree(f); return r->rax;
 }
 static void notify_parent(struct task*t){ if(t->parent){ send_proc(t->parent,SIGCHLD); wakeup(t->parent); } }
@@ -97,7 +98,7 @@ void sig_deliver(struct regs*r,int sc){
     if(s==SIGKILL) do_exit_group(s);
     if(h==1||(h==0&&dfl_ignore(s))) continue;
     if(h==0){
-      if(is_stop(s)){ t->stopsig=s; t->stop_reported=0; t->state=STOPPED; for(struct task*q=tasks;q;q=q->next) if(q!=t&&q->tgid==t->tgid&&q->state!=ZOMBIE){ q->state=STOPPED; q->stopsig=s; } t->leader->stopsig=s; t->leader->stop_reported=0; notify_parent(t->leader); schedule(); continue; }
+      if(is_stop(s)){ t->stopsig=s; t->stop_reported=0; t->state=STOPPED; for(struct task*q=tasks;q;q=q->next) if(q!=t&&q->tgid==t->tgid&&q->state!=ZOMBIE){ q->state=STOPPED; q->stopsig=s; if(q->on) smp_kick(q); } t->leader->stopsig=s; t->leader->stop_reported=0; notify_parent(t->leader); schedule(); continue; }
       do_exit_group(s);
     }
     if(restart){ if(t->sig->a[s].flags&0x10000000){ r->rax=r->err; r->rip-=2; } else r->rax=-EINTR; restart=0; }
@@ -115,7 +116,7 @@ static void vfork_done(struct task*t){ if(t->vforked){ t->vforked=0; wakeup(&t->
 void do_exit(int code){
   struct task*t=current,*l=t->leader; if(t==init_task) panic("init exited (status %x)",code);
   if(t->clear_tid&&t->mm){ int z=0; copy_to_user(t->clear_tid,&z,4); do_futex(t->clear_tid,1,1<<30,0,0); }
-  files_put(t->files); t->files=NULL; struct mm*m=t->mm; t->mm=NULL; mm_switch(NULL); mm_put(m); vfork_done(t);
+  files_put(t->files); t->files=NULL; struct mm*m=t->mm; t->mm=NULL; mm_switch(NULL); mm_put(m); shm_sweep(); vfork_done(t);
   if(!l->in_group_exit) l->code=code; if(t!=l){ l->utime+=t->utime; l->stime+=t->stime; }
   if(!--t->sig->refs) kfree(t->sig); static struct sighand nosig; t->sig=&nosig; t->state=ZOMBIE; l->live--;
   if(!l->live){
@@ -126,7 +127,7 @@ void do_exit(int code){
 }
 void do_exit_group(int code){
   struct task*l=current->leader; if(!l->in_group_exit){ l->in_group_exit=1; l->code=code; }
-  for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==l->tgid&&t->state!=ZOMBIE){ t->killed=1; t->group_code=code; t->state=RUN; t->chan=NULL; }
+  for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==l->tgid&&t->state!=ZOMBIE){ t->killed=1; t->group_code=code; t->state=RUN; t->chan=NULL; smp_kick(t); }
   do_exit(code);
 }
 i64 do_wait(int pid,u64 us,int opt,u64 ru){
@@ -150,8 +151,8 @@ i64 do_wait(int pid,u64 us,int opt,u64 ru){
 // ---- fork / clone ----
 i64 do_clone(struct regs*r,u64 fl,u64 stack,u64 ptid,u64 ctid,u64 tls){
   struct task*p=current,*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; u64 k=alloc_pages(KSTK); if(!k){ kfree(t); return -EAGAIN; }
-  __asm__ volatile("fxsave (%0)"::"r"(FPU(p)):"memory"); *t=*p; memcpy(FPU(t),FPU(p),512);
-  t->next=NULL; t->kstack=(u64)P2V(k); t->pid=next_pid++; t->pending=0; t->chan=NULL; t->alarm=0; t->utime=t->stime=t->cutime=0; t->start=ticks; t->killed=0; t->in_group_exit=0; t->clear_tid=0; t->has_saved=0; t->vforked=0; t->stopsig=0; t->state=RUN;
+  fpu_save(FPU(p)); *t=*p; memcpy(FPU(t),FPU(p),fpu_n);
+  t->next=NULL; t->kstack=(u64)P2V(k); t->pid=next_pid++; t->pending=0; t->chan=NULL; t->alarm=0; t->utime=t->stime=t->cutime=0; t->start=ticks; t->killed=0; t->in_group_exit=0; t->clear_tid=0; t->has_saved=0; t->vforked=0; t->stopsig=0; t->state=RUN; t->on=0;
   if(fl&0x100){ t->mm=p->mm; t->mm->refs++; } else { t->mm=mm_fork(p->mm); if(!t->mm){ free_pages(k); kfree(t); return -ENOMEM; } }
   if(fl&0x400){ t->files->refs++; } else { struct files*f=files_new(p->files); if(!f){ mm_put(t->mm); free_pages(k); kfree(t); return -ENOMEM; } t->files=f; }
   if(fl&0x800) t->sig->refs++; else { struct sighand*s=kmalloc(sizeof*s); if(!s) panic("clone: out of memory"); *s=*p->sig; s->refs=1; t->sig=s; }
@@ -161,7 +162,7 @@ i64 do_clone(struct regs*r,u64 fl,u64 stack,u64 ptid,u64 ctid,u64 tls){
   if(fl&0x1000000){ if(fl&0x100) copy_to_user(ctid,&t->pid,4); else { mm_switch(t->mm); struct mm*o=current->mm; current->mm=t->mm; copy_to_user(ctid,&t->pid,4); current->mm=o; mm_switch(o); } }
   struct regs*c=(void*)(t->kstack+(PGSZ<<KSTK)-sizeof*c); *c=*r; c->rax=0; if(stack) c->rsp=stack;
   u64*sp=(u64*)c; *--sp=(u64)ret_from_fork; sp-=8; t->rsp=(u64)sp;
-  int pid=t->pid; struct task**e=&tasks; while(*e) e=&(*e)->next; *e=t;
+  int pid=t->pid; struct task**e=&tasks; while(*e) e=&(*e)->next; *e=t; if(!(fl&0x4000)) smp_kick(t);   // With vfork the parent waits anyway, so the child takes over its core
   if(fl&0x4000){ t->vforked=1; while(find_task(pid)==t&&t->vforked){ current->state=SLEEP; current->chan=&t->vforked; schedule(); } }
   return pid;
 }
@@ -212,8 +213,8 @@ again:
   if(interp[0]){ struct ehdr lh; memset(&lh,0,sizeof lh); if((e=namei(root,interp,1,&li))) goto fail; inode_read(li,&lh,0,sizeof lh); i64 b=load_elf(m,li,&lh,0x7f0000000000ULL,NULL,NULL,NULL); if(b<0){ e=b; goto fail; } ibase=b; start=lh.entry+b; }
   m->brk0=m->brk=end; u64 top=UTOP-0x1000; i64 q=mm_map(m,top-0x800000,0x800000,PROT_R|PROT_W,MAP_PRIVATE|MAP_FIXED,NULL,0,0); if(q<0){ e=q; goto fail; }
   // No way back from here: stop the other threads and move to a new address space
-  for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==current->tgid&&t->state!=ZOMBIE){ t->killed=1; t->state=RUN; t->chan=NULL; }
-  while(current->leader==current&&current->live>1){ current->state=RUN; sched_fair(); }
+  for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==current->tgid&&t->state!=ZOMBIE){ t->killed=1; t->state=RUN; t->chan=NULL; smp_kick(t); }
+  while(current->leader==current&&current->live>1){ current->state=RUN; sched_fair(); krelax(); }
   struct mm*old=current->mm; current->mm=m; mm_switch(m); if(old) mm_put(old); m=NULL; vfork_done(current); current->clear_tid=0;
   if(current->files->refs>1){ struct files*n=files_new(current->files); if(!n) do_exit_group(SIGKILL); files_put(current->files); current->files=n; }   // A setuid program must not share its open files with whoever started it
   if(!current->nnp&&(i->mode&04000)) current->euid=i->uid; if(!current->nnp&&(i->mode&02010)==02010) current->egid=i->gid; current->suid=current->fsuid=current->euid; current->sgid=current->fsgid=current->egid;   // setuid programs. 23 (AT_SECURE) tells the loader to distrust the environment
@@ -229,14 +230,14 @@ again:
   for(int k=0;k<current->files->n;k++) if(current->files->fd[k]&&current->files->cloexec[k]){ struct file*f=current->files->fd[k]; current->files->fd[k]=NULL; current->files->cloexec[k]=0; file_put(f); }
   if(current->sig->refs>1){ struct sighand*n=kmalloc(sizeof*n); *n=*current->sig; n->refs=1; current->sig->refs--; current->sig=n; }
   for(int k=1;k<65;k++) if(current->sig->a[k].handler!=1) memset(&current->sig->a[k],0,sizeof(struct sigact)); current->alt_size=0; current->fs=current->gs=0; wrmsr(MSR_FS,0); wrmsr(MSR_GS,0);
-  __asm__ volatile("fninit"); u32 mx=0x1f80; __asm__ volatile("ldmxcsr %0"::"m"(mx)); __asm__ volatile("fxsave (%0)"::"r"(FPU(current)):"memory"); memset((u8*)FPU(current)+32,0,384); __asm__ volatile("fxrstor (%0)"::"r"(FPU(current)));
+  fpu_reset();
   memset(r,0,sizeof*r); r->rip=start; r->cs=0x23; r->ss=0x1b; r->rflags=0x202; r->rsp=sp; kfree(a.b); iput(i); iput(li); return 0;
 fail: kfree(a.b); iput(i); iput(li); mm_put(m); return e;
 }
 void start_init(void){
-  struct task*t=kmalloc(sizeof*t); u64 k=alloc_pages(KSTK); t->kstack=(u64)P2V(k); t->pid=t->tgid=t->pgid=t->sid=next_pid++; t->leader=t; t->live=1; t->state=RUN; t->start=ticks; init_task=t; tasks=t;
-  t->files=files_new(NULL); t->sig=kmalloc(sizeof*t->sig); t->sig->refs=1; current=t; percpu[0]=t->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
+  struct task*t=kmalloc(sizeof*t); u64 k=alloc_pages(KSTK); t->kstack=(u64)P2V(k); t->pid=t->tgid=t->pgid=t->sid=next_pid++; t->leader=t; t->live=1; t->state=RUN; t->start=ticks; init_task=t; tasks=t; t->on=1;
+  t->files=files_new(NULL); t->sig=kmalloc(sizeof*t->sig); t->sig->refs=1; current=cpus[0].cur=t; cpus[0].kstack=t->kstack+(PGSZ<<KSTK); set_kstack(cpus[0].kstack);
   for(int i=0;i<3;i++) if(sys_open(root,"/dev/console",2,0)!=i) panic("no console");
-  struct regs*r=(void*)(percpu[0]-sizeof*r); int e=do_execve(r,"/bin/init",0,0); if(e) panic("cannot start /bin/init: error %d",-e);
+  struct regs*r=(void*)(cpus[0].kstack-sizeof*r); int e=do_execve(r,"/bin/init",0,0); if(e) panic("cannot start /bin/init: error %d",-e);
   u64*sp=(u64*)r; *--sp=(u64)ret_from_fork; sp-=8; static u64 junk; __asm__ volatile("cli"); boot_irq=0; outb(0x21,0xe8); switch_stack(&junk,(u64)sp);
 }

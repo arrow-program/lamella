@@ -42,7 +42,7 @@ class T:
     def ok(s, n, g, i=""): s.o.append(("   ok   " if g else "   NG   ") + f"{time.time() - s.t0:4.0f}s " + n + (f"\n{i}" if not g else "")); return g
     def up(s, img=IMG, **k): s.v and s.v.close(); s.v = VM(img, 64, extra=NET, **k); s.v.boot(40); return s.v
     def setup(s): s.v.run(f"echo '{s.r.list().strip()}' > /etc/apt/sources.list; echo '{s.r.key.line}' > /etc/apt/debian.keys; sync")
-    def sh(s, c, t=30): return s.v.run(c, t)
+    def sh(s, c, t=30): return s.v.run(c, t) if "\n" in c or c.rstrip().endswith("&") else s.v.run1(c, t)
     def st(s): return s.sh("cat /var/lib/dpkg/status; busybox find /usr /var/lib/dpkg/info /etc/app* | busybox sort | busybox md5sum")
 sh = lambda t: (0o755, "#!/bin/sh\n" + t)
 def app(v, **k): return deb("app", v, {"./usr/bin/app": sh(f"echo app {v} $(libtool)\n"), "./etc/app.conf": f"level={v}\n", "./etc/app2.conf": f"two={v}\n", "./usr/share/doc/app/copyright": "free\n", "./usr/share/doc/app/README": "x\n", f"./usr/share/app/only-{v}": "x"}, "Depends: lib1 (>= 1.0), helper | nothing\n", {"conffiles": "/etc/app.conf\n/etc/app2.conf\n", "postinst": "#!/bin/sh\nset -e\necho configured $1 $2 >> /var/log/app-setup\n", "prerm": "#!/bin/sh\necho prerm $1 >> /var/log/app-setup\n", "postrm": "#!/bin/sh\necho postrm $1 >> /var/log/app-setup\n"}, **k)

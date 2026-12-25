@@ -7,7 +7,7 @@ IMG = R / "build/lamella.img"
 def rdimg(b): return lambda a, n: bytes(b[a * 512:(a + n) * 512])
 class Box:
     ALL = []
-    def __init__(s, name, img=IMG, size=0): s.name = name; s.o = []; s.t0 = time.time(); Box.ALL.append(s); s.d = pathlib.Path(tempfile.mkdtemp(prefix="lamdisk-")); s.img = s.d / "d.img"; shutil.copy(img, s.img); s.v = None; size and s.grow(size)
+    def __init__(s, name, img=IMG, size=0): s.name = name; s.o = []; s.v = None; s.t0 = time.time(); Box.ALL.append(s); s.d = pathlib.Path(tempfile.mkdtemp(prefix="lamdisk-")); s.img = s.d / "d.img"; shutil.copy(img, s.img); size and s.grow(size)
     def grow(s, mb): open(s.img, "r+b").truncate(mb << 20)
     def ok(s, n, g, i=""): s.o.append(("   ok   " if g else "   NG   ") + f"{time.time() - s.t0:4.0f}s " + n + (f"  {i}" if i != "" else ""))
     def up(s, mem=64, **k):
@@ -187,13 +187,13 @@ def old2():
     img03(b); v = b.up(); v.run("seq 1 2100000 > /home/a; seq 1 170000 > /home/b; sync", 60); b.off(); new.write_bytes(update.pack("8.4", 400)); v = b.up(extra=H); r = v.run("ls -l /home; update -y", 40); b.off(); v = b.up(); time.sleep(1); s = b.state(); b.ok("a /home that is too large is reported and left alone", s["state"] == "full", s); v.run("rm /home/b; sync"); s = b.state(); b.ok("   moves on sync after making it smaller", s["state"] == "ok" and v.run("tail -n 1 /home/a") == "2100000", s); b.halt(); v = b.up(); b.ok("   after a restart", v.run("tail -n 1 /home/a; ls /home") == "2100000\na"); return b
 ALL = {"old": [old, old2], "crash": [lambda: crash(1), lambda: crash(2)], "ops": [lambda: ops(1), lambda: ops(2), lambda: ops(3)], "big": [big], "full": [full], "safe": [safe], "map": [mapped]}
 def main(table=ALL):
-    import traceback; ng = 0; jobs = [f for k in (sys.argv[1:] or table) for f in table[k]]
+    import traceback; ng = 0; done = set(); jobs = [f for k in (sys.argv[1:] or table) for f in table[k]]
     def run(f):
         try: return f()
         except Exception as e: return traceback.format_exc()[-1500:] + f" QEMU exit code {[x.v.p.poll() for x in Box.ALL if x.v]}"
     with cf.ThreadPoolExecutor(3) as ex:
         for b in ex.map(run, jobs):
-            if isinstance(b, str): print("NG exception", b); ng = 1; [print(x.name, "\n" + "\n".join(x.o)) for x in Box.ALL if x.v]; continue
-            print("==", b.name); print("\n".join(b.o)); ng |= any("NG" in x for x in b.o); b.end()
-    sys.exit(ng)
+            if isinstance(b, str): print("NG exception", b); ng = 1; [print(x.name, "\n" + "\n".join(x.o)) for x in Box.ALL if x.v or x.name not in done]; [x.off() for x in Box.ALL if "NG" in "".join(x.o)]; continue
+            done.add(b.name); print("==", b.name); print("\n".join(b.o)); ng |= any("NG" in x for x in b.o); b.end()
+    [x.off() for x in Box.ALL]; sys.exit(ng)
 if __name__ == "__main__": main()

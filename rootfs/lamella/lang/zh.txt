@@ -39,7 +39,7 @@ Try it first	先试用
 Text installer	文字安装
 Install	安装
 It cannot be installed: %s	无法安装: %s
-no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	找不到 IDE 磁盘。\n在虚拟机中，请把磁盘接到 IDE 控制器。目前还不支持 SATA 磁盘。
+no disk was found.\nIDE, SATA (AHCI) and NVMe disks can be used. If the firmware has a setting for SATA, choose AHCI, not RAID.	未找到磁盘。\n可以使用 IDE、SATA (AHCI) 和 NVMe 磁盘。如果固件中有 SATA 设置，请选择 AHCI，不要选择 RAID。
 the disk is too small	磁盘太小
 the system on the CD cannot be read	无法读取 CD 上的系统
 cannot read the disk	无法读取磁盘
@@ -177,3 +177,4 @@ Type a new password.	请输入新密码。
 The two new passwords are not the same.	两次输入的新密码不同。
 The password now is wrong.	当前密码不正确。
 Computer name and time	名称、时间和语言
+Choose the disk. Everything on it will be erased.	请选择磁盘。其中的所有内容都将被删除。

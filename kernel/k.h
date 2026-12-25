@@ -35,6 +35,7 @@ static inline u32 inl(u16 p){ u32 v; __asm__ volatile("inl %1,%0":"=a"(v):"Nd"(p
 static inline u8 inb(u16 p){ u8 v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline u16 inw(u16 p){ u16 v; __asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline void wrmsr(u32 m, u64 v){ __asm__ volatile("wrmsr"::"c"(m),"a"((u32)v),"d"((u32)(v>>32))); }
+static inline u64 rdmsr(u32 m){ u32 a,d; __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(m)); return (u64)d<<32|a; }
 static inline u64 rdtsc(void){ u32 a,d; __asm__ volatile("rdtsc":"=a"(a),"=d"(d)); return ((u64)d<<32)|a; }
 static inline void setcr3(u64 v){ __asm__ volatile("mov %0,%%cr3"::"r"(v):"memory"); }
 #define MSR_FS 0xc0000100
@@ -111,10 +112,16 @@ struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, cod
   u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
   u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
   u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen;
-  u32 uid, euid, suid, fsuid, gid, egid, sgid, fsgid, grp[32]; int ngrp, nnp; u8 fpu[512+16]; };   // Who runs it. Files are checked with fsuid and fsgid. nnp: no new privileges (setuid programs do not change the user)
+  u32 uid, euid, suid, fsuid, gid, egid, sgid, fsgid, grp[32]; int ngrp, nnp, on, last; u8 fpu[832+64]; };   // Who runs it. Files are checked with fsuid and fsgid. on: the core it runs on right now + 1  last: the one it ran on last  nnp: no new privileges (setuid programs do not change the user)
 #define KSTK 2     // Kernel stack of each process: 16KB
-extern struct task *current, *tasks; extern u64 ticks;
-#define FPU(t) ((void*)(((u64)(t)->fpu + 15) & ~15ULL))
+extern struct task *current, *tasks; extern u64 ticks; extern u64 ticks_was;
+#define EVERY(n) (ticks/(n)!=ticks_was/(n))   // At a tick: did a multiple of n just go by? (ticks can move by more than 1)
+
+#define FPU(t) ((void*)(((u64)(t)->fpu + 63) & ~63ULL))
+// Registers for calculating: x87 and SSE, and with AVX also the upper halves (xsave). fpu_n: how many bytes are used
+extern int fpu_n; void fpu_init(void); void fpu_reset(void);
+static inline void fpu_save(void*p){ if(fpu_n>512) __asm__ volatile("xsave64 (%0)"::"r"(p),"a"(7),"d"(0):"memory"); else __asm__ volatile("fxsave64 (%0)"::"r"(p):"memory"); }
+static inline void fpu_load(void*p){ if(fpu_n>512) __asm__ volatile("xrstor64 (%0)"::"r"(p),"a"(7),"d"(0):"memory"); else __asm__ volatile("fxrstor64 (%0)"::"r"(p):"memory"); }
 void sched_init(void); void schedule(void); void sched_fair(void); extern int resched; int sleep_on(void *chan, u64 deadline); int sleep_ns(void *chan, u64 ns); void timer_arm(void); void wakeup(void*); int wakeup_n(void*, int);
 void poll_wake(void); extern int poll_chan;
 i64 do_clone(struct regs*, u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls); void do_exit(int code) __attribute__((noreturn));
@@ -133,7 +140,7 @@ int gfx_mode(int w, int h); int gfx_want(int *w, int *h); int gfx_hint(int *w, i
 void gfx_size(int *w, int *h); i64 gfx_ioctl(u64, u64); void gfx_redraw(void); int vbox_mouse_on(int on); int vbox_mouse(u32 *x, u32 *y, int force);
 
 // ---- dev.c ----
-void con_tick(void); int disk_dma(void); extern int disk_busy; int ser_key(void); void ser_puts(const char*); void fs_req_safe(void); int con_mode(int, int); void con_redraw(void);
+void con_tick(void); const char *disk_kind(void); extern int disk_busy; int ser_key(void); void ser_puts(const char*); void fs_req_safe(void); int con_mode(int, int); void con_redraw(void);
 struct termios { u32 i,o,c,l; u8 line,cc[19]; };
 // One terminal. id 0 = screen and serial, 1 and up = virtual terminal (the /dev/ptmx side reads the output collected in out)
 struct tty { int id, refs, slaves, opened, dead, fgpg; u16 winr, winc; struct termios tio; u16 rb[4096]; u32 rr, rw; int lines, ln; u8 lb[1024]; u8 *out; u32 or, ow; };
@@ -146,9 +153,9 @@ enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE, IE_UP };
 extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); extern u64 in_poll; void mouse_byte(u8);
 void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
-int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush later */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; int hda_find(void); int hda_match(u32 lba, const void *want, void *buf); int hda_unit(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
-struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs; };
-enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8, BF_ESC=16 };   // Trying / Shift, just once / the new version failed, went back / from a CD / Esc on the start screen
+int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush later */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; struct dinfo { u32 unit, secs; char where[24], model[41]; }; int disk_nth(int n, struct dinfo*, int pick); int hda_find(void); int hda_match(u32 lba, const void *want, void *buf); int hda_unit(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
+struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs, mark, pad; u64 t[5]; u8 gap[40]; /* from here on only with BF_EFI */ u32 efi, fmt; u64 fb; u32 w, h, line, z; u64 rsdp; };
+enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8, BF_ESC=16, BF_EFI=32 };   // Trying / Shift, just once / the new version failed, went back / from a CD / Esc on the start screen / started by UEFI (boot/efi.c)
 struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs, splash, test; u8 pad[96]; };   // skip: groups left out (user/upd.h) fs: save format it can read (0=up to 0.3 1=kernel/disk.c) splash: knows the start screen test: for tests
 // Start of an update file and of a slot
 #define BOOTHDR ((struct uhdr*)P2V(0x5200))
@@ -172,6 +179,20 @@ struct ux; i64 ux_socket(int type, u64 pair); void ux_close(struct ux*); i64 ux_
 int fd_alloc(struct file*, int cloexec); int fd_link(const char *path, char*, int max);
 void krand(void*, u64); void rand_mix(u64);
 
+// ---- sd.c: SATA and NVMe disks ----
+extern u32 ahci_pcis[4], nvme_pcis[8]; extern int ahci_n, nvme_n, sd_n; void sd_scan(void); int sd_rw(int u, u32 lba, void*, u32 n, int write); int sd_flush(int u); u32 sd_size(int u); void sd_name(int u, char*, int, char*, int); const char *sd_kind(int u); void sd_stop(void);
+#ifdef PROF
+void sym_name(u64, char*, int); void prof_dump(void);
+#endif
+// ---- smp.c ----
+enum { MAXCPU=32, IPI_SPUR=43, IPI_TLB=45, IPI_RUN=46, IPI_TICK=47 };   // Numbers of interrupts that no device uses here
+struct cpu { u64 kstack, user, id; struct task *cur, *idlet; struct mm *mm; volatile int flush, idle; u64 idle_top, ut, tick, armed; };   // entry.S uses the first two  cur: what runs on it  idlet: what runs when there is nothing  mm: the memory it sees  flush: it has to forget old addresses  idle: 1 it sleeps, 2 it waits awake  ut: ticks spent in programs  tick: when its next tick is due  armed: when its timer rings
+extern struct cpu cpus[MAXCPU]; extern int ncpu, cpu, smp_on; int klock(void); void kunlock(void); void krelax(void); int smp_irq(int vec); void smp_kick(struct task*); void smp_balance(void); int smp_shared(struct mm*); void smp_flush(struct mm*); u64 smp_rate(void); void core_tick(int on); void smp_first(void); void smp_start(void);
+void idle_main(void); void sched_idle(void); void finish_switch(void); void cpu_setup(int c); int lapic_on(int first); int lapic_x2(void); u32 lapic_r(int); void lapic_w(int, u32); u32 lapic_id(void); u32 lapic_timer(void); int acpi_cpus(u32*, int max); void fs_tick(int idle);
+// ---- shm.c ----
+i64 shm_get(int key, u64 size, int fl); i64 shm_at(int id, u64 at, int fl); i64 shm_dt(u64 at); i64 shm_ctl(int id, int cmd, u64 u); void shm_sweep(void);
+// ---- acpi.c ----
+void acpi_init(void); int acpi_us(u32 us, u64 *tsc); void acpi_off(void); extern u32 pm_port;
 // ---- update.c / usb.c ----
 int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);
 void kbd_scan(u8 c); void in_mouse(int abs, int b, int x, int y, int z); i64 in_speed(u64 percent);

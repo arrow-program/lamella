@@ -237,9 +237,9 @@ static u64 old_load(u32 lba,u32 secs,const char*to,u64 after,int*half){   // If 
   return 0; }
 
 // ---- Setup ----
-static u32 disk_blocks(void){   // Size that may be used. To the end of the disk if there are no other partitions
-  u32 n=F.osecs/8; if(disk_rw(0,F.bb,1,0)) return n; for(int k=462;k<510;k++) if(F.bb[k]) return n; if(hda_secs<=F.start) return n; return MAX(n,MIN((hda_secs-F.start)/8,1u<<24)); }
-static void set_part(void){ if(disk_rw(0,F.bb,1,0)) return; u32*z=(void*)(F.bb+458),w=F.start+F.total*8-1; if(F.bb[450]==0x83&&*z<w){ *z=w; disk_rw(0,F.bb,1,1); } }   // Set the partition table to the same size
+static u32 disk_blocks(void){   // Size that may be used. To the end of the disk if there are no other partitions (the small one for UEFI, before the first system, does not count)
+  u32 n=F.osecs/8; if(disk_rw(0,F.bb,1,0)) return n; u32*q=(void*)(F.bb+470); int esp=F.bb[466]==0xef&&q[0]<2048&&q[0]+q[1]<=2048; for(int k=esp?478:462;k<510;k++) if(F.bb[k]) return n; if(hda_secs<=F.start) return n; return MAX(n,MIN((hda_secs-F.start)/8,1u<<24)); }
+static void set_part(void){ if(disk_rw(0,F.bb,1,0)) return; u32*z=(void*)(F.bb+458),w=F.start+F.total*8-z[-1]; if(F.bb[450]==0x83&&*z<w){ *z=w; disk_rw(0,F.bb,1,1); } }   // Set the partition table to the same size
 static int maps(void){ kfree(F.map); kfree(F.fresh); F.map=kmalloc((F.total+7)/8); F.fresh=kmalloc((F.total+7)/8); if(!F.map||!F.fresh) return -ENOMEM; F.map[0]=1; F.free=F.total-1; for(u32 b=F.ra;b<F.ra+F.rn;b++) if(!bget(F.map,b)){ F.map[b>>3]|=1<<(b&7); F.free--; } return 0; }
 static int other_old(void){ struct uhdr*h=(void*)F.bb; if(disk_rw(BOOT->slot_lba[BOOT->slot^1],h,1,0)) return 1; return !memcmp(h->magic,"LAMUPD1",8)&&h->fs<1; }   // Does the other slot hold a version that does not know this format
 static void stage2_area(u32 lba,u32 secs){ u32*w=(void*)(F.bb+24); if(disk_rw(1,F.bb,1,0)||(w[0]==lba&&w[1]==secs)||w[0]<2048) return; w[0]=lba; w[1]=secs; disk_rw(1,F.bb,1,1); }
@@ -257,7 +257,7 @@ static void req_put(u32 tries,u32 want){ memset(F.bb,0,512); struct req*q=(void*
 void fs_req_safe(void){ if(F.bb) req_put(0,2); }
 int fs_boot_disk(void){   // Can the slot we booted from be read over IDE. If so, system files need not stay in memory
   F.bb=kmalloc(CHUNK); if(!F.bb) panic("memory too small"); if(BOOT->flags&BF_LIVE){ F.state=S_LIVE; return 0; }
-  if(hda_match(BOOT->slot_lba[BOOT->slot],BOOTHDR,F.bb)){ kprintf("disk: no IDE disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }
+  if(hda_match(BOOT->slot_lba[BOOT->slot],BOOTHDR,F.bb)){ kprintf("disk: no disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }
 static void mount_(void){
   if(F.state) return; struct sup*s=kmalloc(8192); struct req q; if(!s) panic("memory too small"); int ok[2],c=-1; if(disk_rw(SUP,s,16,0)||disk_rw(REQ,F.bb,1,0)) goto bad; memcpy(&q,F.bb,sizeof q); if(memcmp(q.magic,"LAMREQ1",8)) q.tries=q.want=0;
   for(int k=0;k<2;k++) ok[k]=sup_ok(&s[k])&&s[k].start+s[k].total*8ULL<=hda_secs; if(ok[0]||ok[1]){ c=ok[1]&&(!ok[0]||s[1].gen>s[0].gen); if(s[c].ver!=1){ F.state=S_NEWER; goto msg; } if(!intact(&s[c])){ kprintf("disk: the newest save is damaged, going back one\n"); ok[c]=0; c^=1; if(!ok[c]||!intact(&s[c])) goto bad; } }
@@ -265,7 +265,7 @@ static void mount_(void){
     kfree(s); F.oldhalf=-1; F.ogen=old_load(BOOT->data_lba,BOOT->data_secs,"home",0,&F.oldhalf); if(BOOT->flags&BF_TRIAL) F.state=S_WAIT; else begin(); return; }
   F.start=s[c].start; F.total=s[c].total; F.osecs=s[c].osecs; F.gen=s[c].gen; F.ogen=s[c].ogen; F.ra=s[c].ra; F.rn=s[c].rn; F.sys=s[c].sys; F.nmx=s[c].nmx; F.mb=s[c].mlen/4096+1; memcpy(F.mx,s[c].mx,sizeof F.mx); u32 grow=disk_blocks(); if(grow>F.total) F.total=grow; else grow=0;
   if(maps()) goto bad; for(u32 k=0;k<F.nmx;k++) if(take(F.mx[k].blk,F.mx[k].n,0)) goto bad;
-  int how=q.want==1; if((F.sys&&q.tries>=2)||q.want==2||(*(volatile u8*)P2V(0x417)&3)){ how=1; F.state=S_SAFE; }   // 0x417: the Shift keys as the BIOS remembers them
+  int how=q.want==1; if((F.sys&&q.tries>=2)||q.want==2||(BOOT->flags&BF_EFI?BOOT->flags&BF_ONCE:*(volatile u8*)P2V(0x417)&3)){ how=1; F.state=S_SAFE; }   // 0x417: the Shift keys as the BIOS remembers them
   if(load(&s[c],how)) goto bad; if(ok[c^1]&&s[c^1].gen+1==F.gen&&F.state!=S_SAFE&&intact(&s[c^1])){ for(u32 k=0;k<s[c^1].nmx;k++) take(s[c^1].mx[k].blk,s[c^1].mx[k].n,1); load(&s[c^1],2); }
   kfree(s); if(F.state==S_SAFE){ if(q.tries||q.want==2) req_put(0,q.want==1); goto msg; }
   F.on=1; if(grow) F.chg=1; set_part(); if(q.want==1){ F.chg=1; if(!fs_commit()) req_put(0,0); kprintf("disk: system files are back to the original. /home was kept.\n"); } else if(F.sys) req_put(F.tries=q.tries+1,0);

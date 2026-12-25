@@ -39,7 +39,7 @@ Try it first	먼저 써 보기
 Text installer	텍스트 설치
 Install	설치
 It cannot be installed: %s	설치할 수 없습니다: %s
-no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	IDE 디스크를 찾을 수 없습니다.\n가상 머신에서는 디스크를 IDE 컨트롤러에 연결하세요. SATA 디스크는 아직 지원하지 않습니다.
+no disk was found.\nIDE, SATA (AHCI) and NVMe disks can be used. If the firmware has a setting for SATA, choose AHCI, not RAID.	디스크를 찾을 수 없습니다.\nIDE, SATA(AHCI), NVMe 디스크를 사용할 수 있습니다. 펌웨어에 SATA 설정이 있으면 RAID가 아닌 AHCI를 선택하세요.
 the disk is too small	디스크가 너무 작습니다
 the system on the CD cannot be read	CD의 시스템을 읽을 수 없습니다
 cannot read the disk	디스크를 읽을 수 없습니다
@@ -177,3 +177,4 @@ Type a new password.	새 비밀번호를 입력하세요.
 The two new passwords are not the same.	두 새 비밀번호가 다릅니다.
 The password now is wrong.	현재 비밀번호가 틀렸습니다.
 Computer name and time	이름, 시간, 언어
+Choose the disk. Everything on it will be erased.	디스크를 선택하세요. 모든 내용이 지워집니다.

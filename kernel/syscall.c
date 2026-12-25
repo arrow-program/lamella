@@ -178,7 +178,7 @@ i64 syscall(struct regs*r){
   case 9: return mmap_(A0,A1,A2,A3,A4,A5); case 10: if(A0&4095) return -EINVAL; return mm_protect(current->mm,A0,A0+PGUP(A1),A2&7);
   case 11: if((A0&4095)||A0+A1>UTOP||!A1) return -EINVAL; return mm_unmap(current->mm,A0,A0+PGUP(A1)); case 12: return brk_(A0);
   case 13: return sigaction_(A0,A1,A2); case 14: return sigmask_(A0,A1,A2); case 15: return sig_return(r);
-  case 16: { FD(A0); if(A1==0x5421){ int v; if(copy_from_user(&v,A2,4)) return -EFAULT; f->flags=v?f->flags|04000:f->flags&~04000; return 0; } if(A1==0x541b&&f->ux){ int v=ux_ready(f->ux); return copy_to_user(A2,&v,4); } if(f->pipe||f->sk||f->ux) return -ENOTTY; if(f->ino->dev==DEV_DISPLAY) return gfx_ioctl(A1,A2); if(f->ino->dev==DEV_INPUT&&A1==0x4c10) return in_speed(A2); if(f->ino->dev==DEV_HDA&&A1==0x4c01) return hda_unit(); if(f->ino->dev==DEV_HDA&&A1==0x80081272){ u64 z=hda_secs*512ULL; return copy_to_user(A2,&z,8)?-EFAULT:0; } struct tty*t=tty_of(f); return t?tty_ioctl(t,A1,A2):-ENOTTY; }
+  case 16: { FD(A0); if(A1==0x5421){ int v; if(copy_from_user(&v,A2,4)) return -EFAULT; f->flags=v?f->flags|04000:f->flags&~04000; return 0; } if(A1==0x541b&&f->ux){ int v=ux_ready(f->ux); return copy_to_user(A2,&v,4); } if(f->pipe||f->sk||f->ux) return -ENOTTY; if(f->ino->dev==DEV_DISPLAY) return gfx_ioctl(A1,A2); if(f->ino->dev==DEV_INPUT&&A1==0x4c10) return in_speed(A2); if(f->ino->dev==DEV_HDA&&A1==0x4c01) return hda_unit(); if(f->ino->dev==DEV_HDA&&(A1&~255ULL)==0x4d00){ struct dinfo d; int e=disk_nth(A1&255,&d,0); return e?e:copy_to_user(A2,&d,sizeof d)?-EFAULT:0; } if(f->ino->dev==DEV_HDA&&(A1&~255ULL)==0x4e00) return BOOT->flags&BF_LIVE?disk_nth(A1&255,NULL,1):-EACCES; if(f->ino->dev==DEV_HDA&&A1==0x80081272){ u64 z=hda_secs*512ULL; return copy_to_user(A2,&z,8)?-EFAULT:0; } struct tty*t=tty_of(f); return t?tty_ioctl(t,A1,A2):-ENOTTY; }
   case 17: return (i64)A3<0?-EINVAL:rw(A0,A1,A2,A3,0); case 18: return (i64)A3<0?-EINVAL:rw(A0,A1,A2,A3,1);
   case 19: return rwv(A0,A1,A2,-1,0); case 20: return rwv(A0,A1,A2,-1,1); case 295: return rwv(A0,A1,A2,A3,0); case 296: return rwv(A0,A1,A2,A3,1);
   case 21: return with(AT,A0,0,A1,0); case 269: case 439: return with(A0,A1,0,A2,0);
@@ -186,6 +186,7 @@ i64 syscall(struct regs*r){
   case 23: return select_(A0,A1,A2,A3,tsns(A4,1000)); case 270: { u64 m; if(A5&&!copy_from_user(&m,A5,8)) tmpmask(m); return select_(A0,A1,A2,A3,tsns(A4,1)); }
   case 271: tmpmask(A3); return poll_(A0,A1,tsns(A2,1));
   case 24: sched_fair(); return 0; case 25: return mremap_(A0,A1,A2,A3,A4); case 26: return fs_sync();
+  case 29: return shm_get(A0,A1,A2); case 30: return shm_at(A0,A1,A2); case 31: return shm_ctl(A0,A1,A2); case 67: return shm_dt(A0);
   case 28: if((A2==4)&&!(A0&4095)){ for(u64 a=A0;a<A0+PGUP(A1);){ struct vma*v=mm_find(current->mm,a); if(!v) return -ENOMEM; u64 e=MIN(v->end,A0+PGUP(A1)); if(!v->ino){ int p=v->prot,fl=v->flags; mm_unmap(current->mm,a,e); mm_map(current->mm,a,e-a,p,fl|MAP_FIXED,NULL,0,0); } a=e; } } return 0;
   case 32: { FD(A0); return dupfd(f,0,0); } case 33: { FD(A0); return (u32)A0==(u32)A1?(i64)(u32)A1:dup3(A0,A1,0); } case 292: return dup3(A0,A1,A2);
   case 34: for(;;) if(sleep_on(&A0,0)==-EINTR) return -EINTR;
@@ -239,7 +240,7 @@ i64 syscall(struct regs*r){
   case 170: { char n[65]={0}; if(current->euid) return -EPERM; if(A1>64||copy_from_user(n,A0,A1)) return -EINVAL; strcpy(host,n); return 0; }
   case 171: case 165: case 166: case 161: return -EPERM;
   case 201: { u64 t=wall_ns()/1000000000; if(A0) copy_to_user(A0,&t,8); return t; }
-  case 202: return do_futex(A0,A1,A2,A3,A5); case 204: { u64 m=1; return A1<8?-EINVAL:copy_to_user(A2,&m,8)?-EFAULT:8; }
+  case 202: return do_futex(A0,A1,A2,A3,A5); case 309: { u32 z=0,c=cpu; if(A0&&copy_to_user(A0,&c,4)) return -EFAULT; return A1&&copy_to_user(A1,&z,4)?-EFAULT:0; } case 204: { u64 m=(1ULL<<ncpu)-1; return A1<8?-EINVAL:copy_to_user(A2,&m,8)?-EFAULT:8; }
   case 218: current->clear_tid=A0; return current->pid; case 273: return 0; case 141: case 140: return r->rax==140?20:0;
   case 227: { if(A0) return -EINVAL; if(current->euid) return -EPERM; u64 t[2]; if(copy_from_user(t,A1,16)) return -EFAULT; wall_adj+=t[0]*1000000000+t[1]-wall_ns(); return 0; } case 228: return cgettime(A0,A1); case 229: { u64 t[2]={0,1}; return A1?copy_to_user(A1,t,16):0; }
   case 257: return openat(A0,A1,A2,A3); case 262: return statat(A0,A1,A2,A3); case 280: return utimens(A0,A1,A2,A3); case 332: return statx_(A0,A1,A2,A4);

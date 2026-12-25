@@ -74,10 +74,10 @@ void splash_redraw(void){   // The size of the screen changed
   if(!kind){ for(int i=0;i<6;i++) dac(dacs[i][1],pal[dacs[i][0]]); outb(0x3d4,10); outb(0x3d5,0x20); }
   else { if(g.w<640||g.h<400){ splash_end(); return; } ox=(g.w-640)/2&~7; oy=(g.h-400)/2; memset(g.fb,0,(u64)g.w*g.h*4); for(int i=0;i<480;i++) if(i%80<13) old[i]=' '|7<<8; logo(ox,oy+2); gfx_push(0,0,g.w,g.h); }
   draw(); }
-void boot_early(const char*s){ outb(0x80,0xc0|(s[1]&15)); if(((u32*)BOOT)[10]==0x4b52414d&&BOOTHDR->splash) for(int i=0;s[i];i++) *tx(12*80+i+(s[1]=='2'?80:0))=(u8)s[i]|(i<2?5:14)<<8; }   // Until the screen is ready: add to the picture from stage2
+void boot_early(const char*s){ outb(0x80,0xc0|(s[1]&15)); if(((u32*)BOOT)[10]==0x4b52414d&&BOOTHDR->splash&&!(BOOT->flags&BF_EFI)) for(int i=0;s[i];i++) *tx(12*80+i+(s[1]=='2'?80:0))=(u8)s[i]|(i<2?5:14)<<8; }   // Until the screen is ready: add to the picture from stage2
 void splash_start(u64 mem){   // mem: when memory was ready
   u64*m=(u64*)((u8*)BOOT+48); int ok=((u32*)BOOT)[10]==0x4b52414d; t0=ok?m[0]:mem; struct step*s; char b[24];
-  if(ok){ s=add(0,"F0 Firmware (BIOS)"); s->a=0; s->b=m[0]; u64 e=m[3]?m[3]:m[4]; s=add(0,"B0 Boot loader"); s->a=m[0]; s->b=m[4]; s=add(1,"B1 Kernel"); s->a=m[1]; s->b=m[2]; ksnprintf(b,24,"%u KB",BOOTHDR->ksecs/2); info(s,b); s=add(1,"B2 System files"); s->a=m[2]; s->b=e; ksnprintf(b,24,"%u KB",BOOTHDR->isecs/2); info(s,b); if(m[3]){ s=add(1,"B3 Check the update"); s->a=m[3]; s->b=m[4]; } }
+  if(ok){ s=add(0,BOOT->flags&BF_EFI?"F0 Firmware (UEFI)":"F0 Firmware (BIOS)"); s->a=0; s->b=m[0]; u64 e=m[3]?m[3]:m[4]; s=add(0,"B0 Boot loader"); s->a=m[0]; s->b=m[4]; s=add(1,"B1 Kernel"); s->a=m[1]; s->b=m[2]; ksnprintf(b,24,"%u KB",BOOTHDR->ksecs/2); info(s,b); s=add(1,"B2 System files"); s->a=m[2]; s->b=e; ksnprintf(b,24,"%u KB",BOOTHDR->isecs/2); info(s,b); if(m[3]){ s=add(1,"B3 Check the update"); s->a=m[3]; s->b=m[4]; } }
   s=add(0,"K0 Kernel"); s->a=ok?m[4]:mem; u64 k=s->a; s=add(1,"K1 Memory"); s->a=k; s->b=mem; ksnprintf(b,24,"%lu MB",(total_pages_count+128)/256); info(s,b); s=add(1,"K2 Display"); s->a=mem; char d[80]; gfx_info(d,80); { char*p=d; while(*p&&*p!='(') p++; while(p>d&&(p[-1]==' '||p[-1]=='\n')) p--; *p=0; } info(s,d);
   begun=1; last=ticks; lastt=rdtsc(); if(BOOT->flags&BF_ESC) return; splash_on=1; splash_redraw(); }
 void splash_end(void){
@@ -111,7 +111,7 @@ extern const u32 ksyms[];   // Count, list of (low 32 bits of the address, place
 static int name_of(u64 a,char*b,int n){ int lo=0,hi=ksyms[0]; if(a<0xffffffff80100000ULL||!hi||(u32)a>ksyms[hi*2-1]+65536u) return ksnprintf(b,n,"%lx",a); while(hi-lo>1){ int m=(lo+hi)/2; if(ksyms[1+m*2]<=(u32)a) lo=m; else hi=m; } return ksnprintf(b,n,"%s",(const char*)ksyms+ksyms[2+lo*2]); }
 static void trace(u64 rsp,char*b,int n){   // Picks only the values on the stack that look like return addresses of a call (a guess)
   int k=0,c=0; b[0]=0; extern u8 bss_start[]; u64 top=(u64)ksyms; for(u64*p=(u64*)(rsp&~7ULL);((u64)p&8191)&&c<6&&k<n-26;p++){ u64 v=*p; if(v<0xffffffff80100005ULL||v>=top) continue; const u8*q=(const u8*)v; if(q[-5]!=0xe8&&q[-2]!=0xff&&q[-3]!=0xff) continue; if(c++) k+=ksnprintf(b+k,n-k," < "); k+=name_of(v,b+k,n-k); } (void)bss_start; }
-static const char*advice(const char*c){ static const struct { const char*c,*t; } A[]={{"K1","Give the machine at least 64 MB of memory."},{"K2","Try another display card (VGA or virtio-gpu)."},{"K3","The timer did not answer. Try another machine type."},{"K4","Check that the disk is on the IDE controller."},{"K5","This version may be damaged. Hold Shift at start to use the other one."},{"K6","Press S to start without your saved changes."},{"K7","Try another network card (e1000 or virtio-net), or none."},{"P1","Press Esc to stop it, then look at /etc/rc."},{"P3","Press Esc to open the shell instead."}};
+static const char*advice(const char*c){ static const struct { const char*c,*t; } A[]={{"K1","Give the machine at least 64 MB of memory."},{"K2","Try another display card (VGA or virtio-gpu)."},{"K3","The timer did not answer. Try another machine type."},{"K4","Check the disk and its cable. In the firmware, set SATA to AHCI."},{"K5","This version may be damaged. Hold Shift at start to use the other one."},{"K6","Press S to start without your saved changes."},{"K7","Try another network card (e1000 or virtio-net), or none."},{"P1","Press Esc to stop it, then look at /etc/rc."},{"P3","Press Esc to open the shell instead."}};
   for(u32 i=0;i<sizeof A/sizeof*A;i++) if(!strcmp(A[i].c,c)) return A[i].t; return "Restart. If it happens again, hold Shift at start to use the other version."; }
 static void line(int i,const char*f,...){ __builtin_va_list ap; __builtin_va_start(ap,f); int n=vfmt(pan[i],81,f,ap); __builtin_va_end(ap); memset(pan[i]+n,0,81-n); }
 static u8*mkb; static void mark(struct step*s,const char*msg){ if(!mk_on||disk_busy) return; struct mk*m=(void*)mkb; memset(m,0,512); memcpy(m->magic,"LAMMARK1",8); m->done=!s; m->build=BOOTHDR->build; if(s){ memcpy(m->code,s->code,4); memcpy(m->name,s->name,24); } if(msg) ksnprintf(m->msg,120,"%s",msg); disk_rw(MARK,mkb,1,1); }   // Also called from interrupts, so no kmalloc here
@@ -144,12 +144,18 @@ void boot_alive(void){ if(boot_irq&&!stopped) last=ticks,lastt=rdtsc(); else if(
 static int quiet(void){ if(!tsc_ok()) return ticks>last&&ticks-last>=10*HZ; u64 n=rdtsc(); return n>lastt&&tsc_us(n-lastt)>=10000000; }   // Nothing moved for 10 seconds. Drawing delays the timer, so measure with the TSC
 void boot_tick(struct regs*r){ if(stopped) act(poll()); else if(quiet()) show(r,0,NULL); if(!busy&&splash_on&&ticks%8==0) draw(); }   // An interrupt during the start of the kernel. The kernel goes on when this returns
 void splash_tick(void){   // Steps of programs
-  if(!splash_on||ready||ticks%4) return; if(!slow&&quiet()){ slow=1; memset(pan,0,sizeof pan); struct step*s=cur(); line(0," SLOW at %s  %s",s->code,s->name); int k=para(1,"Why","No progress for 10 seconds. The system is still running.",2),k0=k; char w[96];
+  if(!splash_on||ready||!EVERY(4)) return; if(!slow&&quiet()){ slow=1; memset(pan,0,sizeof pan); struct step*s=cur(); line(0," SLOW at %s  %s",s->code,s->name); int k=para(1,"Why","No progress for 10 seconds. The system is still running.",2),k0=k; char w[96];
     for(struct task*t=tasks;t&&k<7;t=t->next){ if(t->state==ZOMBIE||t->pid==1||t->leader!=t) continue; struct regs*q=(void*)(t->kstack+(PGSZ<<KSTK)-sizeof*q); if(t->state==SLEEP) ksnprintf(w,96,"%d %s waits in system call %d",t->pid,t->name,(int)q->err); else ksnprintf(w,96,"%d %s is busy at %lx",t->pid,t->name,q->rip); k=para(k,k==k0?"Program":"",w,1); }
     para(k,"Try",advice(s->code),2); line(PANEL-1,"Esc open the shell"); for(int i=0;i<PANEL;i++) if(pan[i][0]){ ser_puts(pan[i]); ser_puts("\r\n"); } mark(s,"no progress for 10 seconds"); }
   draw(); }
 static void test_stop(struct step*s){ u32 t=BOOTHDR->test; if(!t||!s||s->code[0]!='K'||s->code[1]-'0'!=(int)(t%10)) return; if(t<10) for(;;) __asm__ volatile("pause"); if(t<20) *(volatile int*)0xdead0000dead0000ULL=1; if(t<30) panic("test"); u64 a=now_ns(); while(now_ns()-a<13000000000ULL); }   // For tests (tests/boot.py): hang / crash / panic / take 13 seconds at a chosen step
 // Writes to /dev/bootlog: "step <depth> <name>" "note <text>" "wait <ms>" (keep the screen that long after the start is complete)
+#ifdef PROF
+void sym_name(u64 a,char*b,int n){ name_of(a,b,n); }
+#endif
 int boot_say(const char*s){
+#ifdef PROF
+  if(!strncmp(s,"prof",4)){ prof_dump(); return 0; }
+#endif
   if(!strncmp(s,"step ",5)&&s[5]>='0'&&s[5]<='2'&&s[6]==' '){ step(s[5]-'0',s+7); return 0; } if(!strncmp(s,"note ",5)){ step_note("%s",s+5); return 0; }
   if(!strncmp(s,"wait ",5)){ int n=0; for(s+=5;*s>='0'&&*s<='9'&&n<10000;s++) n=n*10+*s-'0'; done(); draw(); u64 e=ticks+MIN(n,10000)*HZ/1000; while(splash_on&&ticks<e) if(sleep_on(&held,e)==-EINTR) return -EINTR; return 0; } return -EINVAL; }

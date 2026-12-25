@@ -6,7 +6,7 @@ enum { ICRNL=0x100, INLCR=0x40, IGNCR=0x80, OPOST=1, ONLCR=4, ISIG=1, ICANON=2, 
 #define TIO0 {ICRNL,OPOST|ONLCR,0xbf,ISIG|ICANON|ECHO|ECHOE|ECHOK|ECHOCTL|IEXTEN,0,{3,28,127,21,4,0,1,0,17,19,26,0,18,15,23,22}}
 static struct tty con;
 static void vcur(void){ con_flush(cy*cols+cx,0); }
-void con_tick(void){ int w,h; in_tick(0); splash_tick(); if(!(ticks&1)&&gfx_want(&w,&h)) con_mode(w,h); if(con_pending()) con_flush(cy*cols+cx,1); }
+void con_tick(void){ int w,h; in_tick(0); splash_tick(); if(EVERY(2)&&gfx_want(&w,&h)) con_mode(w,h); if(con_pending()) con_flush(cy*cols+cx,1); }
 static int have_serial;
 static void sputc(u8 c){ if(!have_serial) return; for(int i=0;i<100000&&!(inb(COM+5)&0x20);i++); outb(COM,c); }
 int ser_key(void){ return have_serial&&(inb(COM+5)&1)?inb(COM):-1; } void ser_puts(const char*s){ while(*s) sputc(*s++); }
@@ -181,21 +181,26 @@ done:
   }
   return 0;
 }
-static int hda=-1; int disk_busy; int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=ata_rw(MAX(hda,0),lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
-int disk_flush(void){ int u=MAX(hda,0); u16 p=u&2?0x170:0x1f0; if(ata_pick(u,0)) return -EIO; outb(p+7,0xe7); for(int i=0;i<4;i++) inb(p+0x206); return ata_wait(p,0); }
-static u32 ata_id(int u){   // Size in sectors. 0 for no disk, CD drives and so on
+static int hda=-1; int disk_busy; static int unit_rw(int u,u32 lba,void*buf,u32 n,int wr){ return u<4?ata_rw(u,lba,buf,n,wr):sd_rw(u-4,lba,buf,n,wr); }
+int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=unit_rw(MAX(hda,0),lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
+int disk_flush(void){ int u=MAX(hda,0); if(u>3) return sd_flush(u-4); u16 p=u&2?0x170:0x1f0; if(ata_pick(u,0)) return -EIO; outb(p+7,0xe7); for(int i=0;i<4;i++) inb(p+0x206); return ata_wait(p,0); }
+static char ata_model[41]; static u32 ata_id(int u){   // Size in sectors. 0 for no disk, CD drives and so on
   u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); sel[u>>1]=u; for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
-  outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16;
+  outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16; int k=0; for(int i=0;i<40;i++){ u8 h=((u8*)(b+27))[i^1]; if(h>32&&h<127) ata_model[k++]=h; else if(k&&ata_model[k-1]!=' ') ata_model[k++]=' '; } while(k&&ata_model[k-1]==' ') k--; ata_model[k]=0;
 out: kfree(b); return n; }
 // hda: the disk Lamella is on, or while trying from a CD, the first disk (CDs are skipped). hdb: the first one after that (read only), looked for at every open
-static int hdb; u32 hdb_secs,hda_secs;
-int hdb_find(void){ hdb_secs=0; for(int u=0;u<4&&!hdb_secs;u++) if(u!=hda&&(hdb_secs=ata_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
-int hda_find(void){ if(hda>=0&&(hda_secs=ata_id(hda))) return 0; for(int u=0;u<4;u++) if((hda_secs=ata_id(u))){ hda=u; return 0; } return -ENXIO; }
+// Units: 0-3 the places of the IDE cables, from 4 SATA and NVMe disks (kernel/sd.c)
+#define UNITS (4+sd_n)
+static int hdb; u32 hdb_secs,hda_secs; static u32 unit_id(int u){ sd_scan(); return u<4?ata_id(u):sd_size(u-4); }
+int hdb_find(void){ hdb_secs=0; for(int u=0;u<UNITS&&!hdb_secs;u++) if(u!=hda&&(hdb_secs=unit_id(u))) hdb=u; return hdb_secs?0:-ENXIO; }
+int hda_find(void){ if(hda>=0&&(hda_secs=unit_id(hda))) return 0; for(int u=0;u<UNITS;u++) if((hda_secs=unit_id(u))){ hda=u; return 0; } return -ENXIO; }
 // Find the disk that has this at the given place. That is the one we started from
-int hda_match(u32 lba,const void*want,void*b){ for(int u=0;u<4;u++) if((hda_secs=ata_id(u))>lba&&!ata_rw(u,lba,b,1,0)&&!memcmp(b,want,512)){ hda=u; return 0; } hda=-1; hda_secs=0; return -ENXIO; } int hda_unit(void){ return hda; }
- int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
-int hdb_read(u32 lba,void*b,u32 n){ return ata_rw(hdb,lba,b,n,0); }
-void poweroff(void){ outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
-int disk_dma(void){ return dma; }
-void reboot(void){ wrmsr(0x10,0);   // Set the clock back to 0 so that the next start can measure the BIOS time
+int hda_match(u32 lba,const void*want,void*b){ sd_scan(); for(int u=0;u<UNITS;u++) if((hda_secs=unit_id(u))>lba&&!unit_rw(u,lba,b,1,0)&&!memcmp(b,want,512)){ hda=u; return 0; } hda=-1; hda_secs=0; return -ENXIO; } int hda_unit(void){ return hda; }
+// The n-th disk, for the list of the installer. pick: /dev/hda is this one from now on (only while started from a CD)
+int disk_nth(int n,struct dinfo*d,int pick){ sd_scan(); for(int u=0;u<UNITS;u++){ u32 z=unit_id(u); if(!z||n--) continue; if(pick){ hda=u; hda_secs=z; return 0; } memset(d,0,sizeof*d); d->unit=u; d->secs=z; if(u<4){ static const char*const at[]={"primary master","primary slave","secondary master","secondary slave"}; ksnprintf(d->where,24,"IDE %s",at[u]); strcpy(d->model,ata_model); } else sd_name(u-4,d->where,24,d->model,41); return 0; } return -ENXIO; }
+int hda_read(u32 lba,void*b,u32 n){ return disk_rw(lba,b,n,0); }
+int hdb_read(u32 lba,void*b,u32 n){ return unit_rw(hdb,lba,b,n,0); }
+void poweroff(void){ sd_stop(); acpi_off(); outw(0x604,0x2000); outw(0xb004,0x2000); outw(0x4004,0x3400); kprintf("\nIt is now safe to turn off your computer.\n"); for(;;) __asm__ volatile("cli; hlt"); }
+const char*disk_kind(void){ return hda>3?sd_kind(hda-4):dma>0?"DMA":"PIO"; }
+void reboot(void){ sd_stop(); wrmsr(0x10,0);   // Set the clock back to 0 so that the next start can measure the BIOS time
   for(int i=0;i<100000&&(inb(0x64)&2);i++); outb(0x64,0xfe); struct { u16 l; u64 b; } __attribute__((packed)) z={0,0}; __asm__ volatile("lidt %0; int3"::"m"(z)); for(;;); }

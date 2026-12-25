@@ -73,8 +73,9 @@ static u64 *next_pte(u64 cr3,u64*va,u64 end){
   }
   return NULL;
 }
-static void flush(struct mm*m){ if(current&&current->mm==m) setcr3(m->cr3); }
-void mm_switch(struct mm*m){ setcr3(m?m->cr3:0x70000); }
+static void flush(struct mm*m){ if(cpus[cpu].mm==m) setcr3(m->cr3); }            // This core only: enough when something was added
+static void flush_all(struct mm*m){ flush(m); smp_flush(m); }                      // Needed whenever something is taken away or replaced
+void mm_switch(struct mm*m){ cpus[cpu].mm=m; setcr3(m?m->cr3:0x70000); }
 struct mm *mm_new(void){
   struct mm*m=kmalloc(sizeof*m); if(!m) return NULL; m->refs=1; m->cr3=alloc_page(); if(!m->cr3){ kfree(m); return NULL; }
   memcpy((u64*)P2V(m->cr3)+256,(u64*)P2V(0x70000)+256,2048); return m;
@@ -82,7 +83,7 @@ struct mm *mm_new(void){
 static void free_tables(u64 t,int lvl){ u64*e=P2V(t); int n=lvl==4?256:512; if(lvl>1) for(int i=0;i<n;i++) if(e[i]&P_P) free_tables(ADDR(e[i]),lvl-1); free_pages(t); }
 void mm_put(struct mm*m){
   if(!m||--m->refs) return;
-  mm_unmap(m,0,UTOP); free_tables(m->cr3,4); kfree(m);
+  mm_unmap(m,0,UTOP); if(cpus[cpu].mm==m) mm_switch(NULL); smp_flush(m); free_tables(m->cr3,4); kfree(m);
 }
 struct vma *mm_find(struct mm*m,u64 a){ for(struct vma*v=m->vmas;v;v=v->next) if(a>=v->start&&a<v->end) return v; return NULL; }
 static void vma_free(struct vma*v){ if(v->ino) iput(v->ino); kfree(v); }
@@ -95,7 +96,8 @@ static int split(struct mm*m,u64 a){
 int mm_unmap(struct mm*m,u64 s,u64 e){
   if(split(m,s)||split(m,e)) return -ENOMEM;
   for(struct vma**pp=&m->vmas;*pp;){ struct vma*v=*pp; if(v->start>=s&&v->end<=e){ *pp=v->next; if(v->ino&&(v->flags&MAP_SHARED)&&(v->prot&PROT_W)) fs_touch(v->ino); vma_free(v); } else pp=&v->next; }
-  u64 va=s,*p; while((p=next_pte(m->cr3,&va,e))){ put_page(ADDR(*p)); *p=0; va+=PGSZ; }
+  u64 va=s,*p; if(smp_shared(m)){ int n=0; while((p=next_pte(m->cr3,&va,e))){ *p&=~P_P; va+=PGSZ; n++; } if(n) smp_flush(m); va=s; }   // Another core may still write to these pages: first take them away everywhere, then free them
+  while((p=next_pte(m->cr3,&va,e))){ put_page(ADDR(*p)); *p=0; va+=PGSZ; }
   flush(m); return 0;
 }
 i64 mm_map(struct mm*m,u64 a,u64 len,int prot,int flags,struct inode*ino,u64 off,u64 fend){
@@ -127,7 +129,7 @@ int mm_protect(struct mm*m,u64 s,u64 e,int prot){
       *p=ADDR(*p)|f; va+=PGSZ;
     }
   }
-  flush(m); return at>=e?0:-ENOMEM;
+  flush_all(m); return at>=e?0:-ENOMEM;
 }
 int mm_fault(struct mm*m,u64 va,int write,int exec){
   va=PGDN(va); struct vma*v=mm_find(m,va); if(!v) return -EFAULT;
@@ -137,7 +139,7 @@ int mm_fault(struct mm*m,u64 va,int write,int exec){
   if(*p&P_P){
     if(!write||(*p&P_W)){ flush(m); return 0; }
     u64 old=ADDR(*p); if(v->ino&&(v->flags&MAP_SHARED)&&inode_wpage(v->ino,(v->off+(va-v->start))>>12)!=old) return -EFAULT;
-    if((*p&P_COW)&&pg(old)->ref>1){ u64 n=alloc_page(); if(!n) return -ENOMEM; memcpy(P2V(n),P2V(old),PGSZ); put_page(old); old=n; }
+    if((*p&P_COW)&&pg(old)->ref>1){ u64 n=alloc_page(); if(!n) return -ENOMEM; memcpy(P2V(n),P2V(old),PGSZ); put_page(old); *p=n|P_P|P_U|P_W|nx; flush_all(m); return 0; }
     *p=old|P_P|P_U|P_W|nx; flush(m); return 0;
   }
   u64 page;
@@ -164,8 +166,8 @@ struct mm *mm_fork(struct mm*o){
       pg(ADDR(*p))->ref++; *q=*p; va+=PGSZ;
     }
   }
-  flush(o); return m;
-fail: flush(o); mm_put(m); return NULL;
+  flush_all(o); return m;
+fail: flush_all(o); mm_put(m); return NULL;
 }
 u64 mm_phys(struct mm*m,u64 va){ u64*p=walk(m->cr3,va,0); return p&&(*p&P_P)?ADDR(*p)|(va&4095):0; }
 u64 mm_rss(struct mm*m){ u64 n=0,va=0; while(next_pte(m->cr3,&va,UTOP)) n++,va+=PGSZ; return n; }

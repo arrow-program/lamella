@@ -39,6 +39,7 @@ ret_to_user:
 ret_from_fork:
     sub $32, %rsp
     call finish_switch
+    call kunlock
     add $32, %rsp
     jmp ret_to_user
 

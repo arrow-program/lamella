@@ -9,7 +9,7 @@
 #define MAXH 1600
 static int curshown=-1,pending; static u64 last;
 static u8 glyph[95][16];
-enum { TEXT, BOCHS, VGPU, SVGA, CIRRUS, NONE }; static int mode=NONE,W,H; static u32 *fb; static int vga_pci;
+enum { TEXT, BOCHS, VGPU, SVGA, CIRRUS, UEFI, NONE }; static int mode=NONE,W,H; static u32 *fb; static int vga_pci;
 static const u32 pal[16]={0,0x0000aa,0x00aa00,0x00aaaa,0xaa0000,0xaa00aa,0xaa5500,0xaaaaaa,0x555555,0x5555ff,0x55ff55,0x55ffff,0xff5555,0xff55ff,0xffff55,0xffffff};
 
 // ---- PCI ----
@@ -17,10 +17,10 @@ static const u32 pal[16]={0,0x0000aa,0x00aa00,0x00aaaa,0xaa0000,0xaa00aa,0xaa550
 static u32 pr(u32 d,int o){ outl(0xcf8,0x80000000|d<<8|(o&0xfc)); return inl(0xcfc)>>(o&3)*8; }
 static void pw(u32 d,int o,u32 v){ outl(0xcf8,0x80000000|d<<8|(o&0xfc)); outl(0xcfc,v); }
 static u64 bar(u32 d,int n){ u32 v=pr(d,16+n*4); if(v&1) return 0; u64 a=v&~15u; if((v&6)==4) a|=(u64)pr(d,20+n*4)<<32; return a; }
-// Makes device memory visible to the kernel. Below 4GB it is visible from the start (set up by stage2)
+// Makes device memory visible to the kernel. Below 4GB it is visible from the start (set up by stage2). Every process has its own copy of the top table, so a new entry there goes to all of them
 static void *mapio(u64 pa,u64 len){
   if(!pa) return NULL; for(u64 a=pa&~0x1fffffULL;a<pa+len;a+=0x200000){ if(a<1ULL<<32) continue; if(a>>46) return NULL; u64 va=PHYS+a,*t=P2V(0x70000);
-    for(int s=39;s>21;s-=9){ u64*e=&t[va>>s&511]; if(!(*e&1)){ u64 p=alloc_page(); if(!p) return NULL; *e=p|3; } t=P2V(*e&0xffffffffff000ULL); } t[va>>21&511]=a|0x9b; }
+    for(int s=39;s>21;s-=9){ u64*e=&t[va>>s&511]; if(!(*e&1)){ u64 p=alloc_page(); if(!p) return NULL; *e=p|3; if(s==39) for(struct task*k=tasks;k;k=k->next) if(k->mm) ((u64*)P2V(k->mm->cr3))[va>>39&511]=*e; } t=P2V(*e&0xffffffffff000ULL); } t[va>>21&511]=a|0x9b; }
   setcr3(0x70000); return P2V(pa); }
 
 // ---- bochs-display / QEMU standard VGA ----
@@ -93,6 +93,13 @@ static int cirrus_set(int w,int h){
 static void cirrus_push(int x,int y,int w,int h){
   if(!c24) return; int n=((x&3)+w+3)>>2; x&=~3; for(;h--;y++){ u32*s=fb+(u64)y*W+x,*d=(void*)(cfb+((u64)y*W+x)*3); for(int i=0;i<n;i++,s+=4,d+=3){ u32 b=s[1]&0xffffff,c=s[2]&0xffffff; d[0]=(s[0]&0xffffff)|b<<24; d[1]=b>>8|c<<16; d[2]=c>>16|s[3]<<8; } } }
 
+// ---- The picture memory that UEFI has set up ----
+// Works with every card, but the size cannot be changed. Drawn in normal memory first: reading from picture memory is very slow
+static u8*ufb; static u64 ushadow; static u32 uline;
+static int uefi_set(int w,int h){
+  struct bootinfo*b=BOOT; if(!(b->flags&BF_EFI)||!b->fb||w!=(int)(MIN(b->w,MAXW)&~7u)||h!=(int)MIN(b->h,MAXH)) return -ENODEV; if(!ufb){ if(!(ushadow=alloc_range(PGUP((u64)w*h*4)>>12))) return -ENOMEM; ufb=mapio(b->fb,(u64)b->line*b->h*4); uline=b->line*4; if(!ufb) return -EIO; } fb=P2V(ushadow); return 0; }
+static void uefi_push(int x,int y,int w,int h){ for(;h--;y++){ u32*s=fb+(u64)y*W+x,*d=(u32*)(ufb+(u64)y*uline)+x; if(BOOT->fmt) memcpy(d,s,w*4); else for(int i=0;i<w;i++){ u32 v=s[i]; d[i]=(v&0xff00)|(v>>16&255)|(v&255)<<16; } } }
+
 // ---- VirtualBox guest device (VMMDev): used only to hear about the size of the window ----
 static u32*vmm; static volatile u8*vmm_mem; static u16 vmm_port;
 static int vmm_req(u32 type,int n){ vmm[0]=24+n; vmm[1]=0x10001; vmm[2]=type; vmm[3]=~0u; vmm[4]=vmm[5]=0; __asm__ volatile("":::"memory"); outl(vmm_port,V2P(vmm)); __asm__ volatile("":::"memory"); return (int)vmm[3]<0?-EIO:0; }
@@ -110,12 +117,12 @@ static int hw,hh; static int hint(u32 x,u32 y){ if(x<64||y<64||x>16384||y>16384)
 int gfx_want(int*w,int*h){
   u32 x=0,y=0;
   if(vmm_mem){ vmm_events(); if(!(vev&4)) return 0; vev&=~4u; vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(vmm_req(51,16)) return 0; x=vmm[6]; y=vmm[7]; }
-  else if(vcfg&&!(ticks&7)&&(vcfg[0]&1)){ vcfg[1]=1; struct vh*q=(void*)VREQ; memset(q,0,24); q->type=0x100; if(vcmd(q,24,VANS,408)) return 0; u32*r=(u32*)(VANS+24); if(!r[4]) return 0; x=r[2]; y=r[3]; }
+  else if(vcfg&&EVERY(8)&&(vcfg[0]&1)){ vcfg[1]=1; struct vh*q=(void*)VREQ; memset(q,0,24); q->type=0x100; if(vcmd(q,24,VANS,408)) return 0; u32*r=(u32*)(VANS+24); if(!r[4]) return 0; x=r[2]; y=r[3]; }
   if(!hint(x,y)||(mode!=TEXT&&hw==W&&hh==H)) return 0; *w=hw; *h=hh; return 1; }
 // Current size of the window. VirtualBox never reports the same size twice, nor when started maximized, so remember the last one it told us
 int gfx_hint(int*w,int*h){ if(vmm_mem){ vmm[6]=vmm[7]=vmm[8]=0; vmm[9]=4; if(!vmm_req(51,16)) hint(vmm[6],vmm[7]); } *w=hw; *h=hh; return hw?0:-ENXIO; }
 
-static void push(int x,int y,int w,int h){ if(mode==VGPU) vgpu_push(x,y,w,h); else if(mode==SVGA) svga_push(x,y,w,h); else if(mode==CIRRUS) cirrus_push(x,y,w,h); }
+static void push(int x,int y,int w,int h){ if(mode==VGPU) vgpu_push(x,y,w,h); else if(mode==SVGA) svga_push(x,y,w,h); else if(mode==CIRRUS) cirrus_push(x,y,w,h); else if(mode==UEFI) uefi_push(x,y,w,h); }
 
 // ---- Drawing ----
 static void drawcell(int i,u16 c,int cur){
@@ -130,9 +137,9 @@ void con_flush(int cur,int force){
   curshown=cur; if(y1>=0) push(x0*8,y0*16,(x1-x0+1)*8,(y1-y0+1)*16); }
 int con_pending(void){ return pending; }
 static int setmode(int m,int w,int h){
-  if(vt_prepare(w/8,h/16)) return -ENOMEM; int e=m==BOCHS?bochs_set(w,h):m==SVGA?svga_set(w,h):m==CIRRUS?cirrus_set(w,h):vgpu_set(w,h); if(e){ vt_cancel(); return e; } vt_commit(); curshown=-1;
+  if(vt_prepare(w/8,h/16)) return -ENOMEM; int e=m==BOCHS?bochs_set(w,h):m==SVGA?svga_set(w,h):m==CIRRUS?cirrus_set(w,h):m==UEFI?uefi_set(w,h):vgpu_set(w,h); if(e){ vt_cancel(); return e; } vt_commit(); curshown=-1;
   mode=m; W=w; H=h; memset(fb,0,(u64)w*h*4); push(0,0,w,h); return 0; }
-int gfx_mode(int w,int h){ if(w<320||h<200||w>MAXW||h>MAXH||(w&7)) return -EINVAL; if(sv_dev!=~0u&&!setmode(SVGA,w,h)) return 0; if(mode==SVGA) return -EINVAL; return setmode(vg_dev!=~0u?VGPU:cir_dev!=~0u?CIRRUS:BOCHS,w,h); }
+int gfx_mode(int w,int h){ if(w<320||h<200||w>MAXW||h>MAXH||(w&7)) return -EINVAL; if(sv_dev!=~0u&&!setmode(SVGA,w,h)) return 0; if(mode==SVGA) return -EINVAL; int e=setmode(vg_dev!=~0u?VGPU:cir_dev!=~0u?CIRRUS:BOCHS,w,h); return e?setmode(UEFI,w,h)?e:0:0; }
 void gfx_size(int*w,int*h){ int g=mode!=TEXT&&mode!=NONE; *w=g?W:0; *h=g?H:0; }
 int gfx_get(struct gfx*g){ g->fb=fb; g->w=W; g->h=H; return mode==TEXT?0:mode==NONE?-1:1; } void gfx_push(int x,int y,int w,int h){ if(w>0&&h>0) push(x,y,w,h); } const u8*gfx_glyph(int c){ return glyph[c>32&&c<127?c-32:0]; }
 void gfx_redraw(void){ if(mode!=TEXT&&mode!=NONE){ memset(fb,0,(u64)W*H*4); push(0,0,W,H); } memset(shown,0,(u64)cols*rows*2); curshown=-1; }
@@ -142,12 +149,13 @@ i64 gfx_ioctl(u64 c,u64 u){
   static int top=-1; struct { u64 buf; int stride,x,y,w,h,more; } b; if(copy_from_user(&b,u,sizeof b)) return -EFAULT; if(b.x<0||b.y<0||b.w<=0||b.h<=0||b.stride<b.w||b.x>=w||b.y>=h) return -EINVAL; b.w=MIN(b.w,w-b.x); b.h=MIN(b.h,h-b.y);
   for(int y=0;y<b.h;y++) if(copy_from_user(fb+(u64)(b.y+y)*W+b.x,b.buf+(u64)y*b.stride*4,b.w*4)) return -EFAULT;
   if(top<0||top>b.y) top=b.y; if(!b.more) push(b.x,top,b.w,b.y+b.h-top),top=-1; if(splash_on) splash_end(); return 0; }
-int gfx_info(char*b,int n){ const char*nm[]={"vga-text",vbox_dev==~0u?"bochs-display":pr(vbox_dev,0)==0x01001b36?"qxl":"vbox","virtio-gpu","vmware-svga","cirrus","none"}; return mode==TEXT||mode==NONE?ksnprintf(b,n,"%s %dx%d chars\n",nm[mode],cols,rows):ksnprintf(b,n,"%s %dx%d (%dx%d chars)\n",nm[mode],W,H,cols,rows); }
+int gfx_info(char*b,int n){ const char*nm[]={"vga-text",vbox_dev==~0u?"bochs-display":pr(vbox_dev,0)==0x01001b36?"qxl":"vbox","virtio-gpu","vmware-svga","cirrus","uefi","none"}; return mode==TEXT||mode==NONE?ksnprintf(b,n,"%s %dx%d chars\n",nm[mode],cols,rows):ksnprintf(b,n,"%s %dx%d (%dx%d chars)\n",nm[mode],W,H,cols,rows); }
 void gfx_init(void){
   for(int c=0;c<95;c++) for(int x=0;x<5;x++) for(int y=0;y<8;y++) if(font5[c][x]>>y&1) glyph[c][y*2]|=0x40>>x,glyph[c][y*2+1]|=0x40>>x;
   for(int c=0;c<95;c++) for(int y=0;y<16;y++){ u8 g=glyph[c][y]; glyph[c][y]=g|(g>>1&~(g<<1)); }   // Make the lines thicker, but do not close the gaps
-  for(u32 d=0;d<256;d++) for(u32 f=0;f<8;f++){ u32 k=d<<3|f,id=pr(k,0); if((id&0xffff)==0xffff){ if(!f) break; continue; } u32 cl=pr(k,8)>>16; if(pr(k,8)>>8==0x0c0330&&usb_npci<4) usb_pcis[usb_npci++]=k; if((pr(k,8)>>8==0x0c0300||pr(k,8)>>8==0x0c0320)&&usb2_n<16) usb2_pcis[usb2_n++]=k; if(cl==0x200&&nic_pci==~0u&&nic_id(id)) nic_pci=k; if(cl==0x300) vga_pci=1; if(id==0x11111234) bochs_dev=k; if(id==0x00b81013) cir_dev=k; if(cl==0x300&&id==0x01001b36) vbox_dev=k; if(id==0x10501af4) vg_dev=k; if(id==0xbeef80ee||id==0x040515ad) vbox_dev=k; if(id==0x040515ad) sv_dev=k; if(id==0xcafe80ee) vmm_dev=k; if(!f&&!(pr(k,14)&0x80)) break; }
+  for(u32 d=0,top=0;d<=(top<<5|31);d++) for(u32 f=0;f<8;f++){ u32 k=d<<3|f,id=pr(k,0); if((id&0xffff)==0xffff){ if(!f) break; continue; } u32 cl=pr(k,8)>>16;   // top: the highest bus behind a bridge so far
+    if((pr(k,14)&0x7f)==1) top=MAX(top,pr(k,0x1a)&255); if(pr(k,8)>>8==0x010601&&ahci_n<4) ahci_pcis[ahci_n++]=k; if(pr(k,8)>>8==0x010802&&nvme_n<8) nvme_pcis[nvme_n++]=k; if(pr(k,8)>>8==0x0c0330&&usb_npci<4) usb_pcis[usb_npci++]=k; if((pr(k,8)>>8==0x0c0300||pr(k,8)>>8==0x0c0320)&&usb2_n<16) usb2_pcis[usb2_n++]=k; if(cl==0x200&&nic_pci==~0u&&nic_id(id)) nic_pci=k; if(cl==0x300) vga_pci=1; if(id==0x11111234) bochs_dev=k; if(id==0x00b81013) cir_dev=k; if(cl==0x300&&id==0x01001b36) vbox_dev=k; if(id==0x10501af4) vg_dev=k; if(id==0xbeef80ee||id==0x040515ad) vbox_dev=k; if(id==0x040515ad) sv_dev=k; if(id==0xcafe80ee) vmm_dev=k; if(!f&&!(pr(k,14)&0x80)) break; }
   for(int i=0;i<2000;i++) cells[i]=0x720;
-  if(vga_pci){ mode=TEXT; if(!vt_prepare(80,25)) vt_commit(); } else if(gfx_mode(800,600)&&bochs_dev!=~0u) setmode(BOCHS,800,600);
+  if(BOOT->flags&BF_EFI&&BOOT->fb&&!setmode(UEFI,MIN(BOOT->w,MAXW)&~7u,MIN(BOOT->h,MAXH))) vga_pci=0; else if(vga_pci){ mode=TEXT; if(!vt_prepare(80,25)) vt_commit(); } else if(gfx_mode(800,600)&&bochs_dev!=~0u) setmode(BOCHS,800,600);
   if(vga_pci&&vg_dev!=~0u) vgpu_init();
   if(vbox_dev!=~0u&&!bochs_init()) vmm_init(); }

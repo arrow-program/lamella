@@ -6,7 +6,8 @@ def check(o, name, ok, got=""):
     o.append(f"{'ok  ' if ok else 'NG  '} {name}" + ("" if ok else f"\n     got: {str(got)[:500]!r}")); ok or BAD.append(name)
 def table(v, o, rows):
     for cmd, want in rows:
-        g = v.run(cmd, 20); check(o, cmd[:110], bool(want.search(g)) if hasattr(want, "search") else g == want, g)
+        g = v.run(cmd, 20) if "\n" in cmd or cmd.rstrip().endswith("&") else v.run1(cmd, 20); f = (lambda x: bool(want.search(x))) if hasattr(want, "search") else (lambda x: x.replace("\n", "") == want.replace("\n", ""))
+        check(o, cmd[:110], f(g) or f(re.sub(r"\n+", "\n", g)), g)   # the echo of the next line may end up inside the output and break a line of it
 R = re.compile
 def perm():
     v = VM(); o = []

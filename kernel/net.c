@@ -105,7 +105,7 @@ static void input(u8*p,u32 n){
   if(!ip||dst!=ip) return; note(0,src,h[9],t,l,tl); if(h[9]==6){ if(l>=20) tcp_in(h,t,l); return; }
   if(h[9]==1&&l>=8&&sum(t,l,0)==0xffff){ if(t[0]==8&&l<=1480){ memcpy(pkt+34,t,l); pkt[34]=0; p16(pkt+36,0); p16(pkt+36,~sum(pkt+34,l,0)); ip_out(ip,src,1,l); return; } for(struct sock*s=socks;s;s=s->next) if(s->proto==1&&(s->raw||(t[0]==0&&g16(t+4)==s->lport))) queue(s,s->raw?h:t,s->raw?tl:l,src,0); } }
 void net_poll(void){ if(!on) return; nic_poll(input); for(struct sock*s=socks;s;s=s->next) if(s->ackn&&s->st==S_EST) seg(s,s->nxt,ACK,0,0); }
-void net_tick(void){ if(!on) return; net_poll(); dhcp_tick(); tcp_tick(); if(ticks%HZ==0) arp_tick(); }
+void net_tick(void){ if(!on) return; net_poll(); dhcp_tick(); tcp_tick(); if(EVERY(HZ)) arp_tick(); }
 static void net_down(void){ for(struct sock*s=socks;s;s=s->next) if(s->proto==6&&(s->st==S_SYN||s->st==S_EST)) fail(s,ENETDOWN); on=0; ip=mask=gw=dns=0; D.st=0; for(int i=0;i<16;i++) arp_clear(&arps[i]); }
 void net_init(void){ if(nic_init()) return; ipid=rnd32(); on=1; dhcp_go(1); }
 

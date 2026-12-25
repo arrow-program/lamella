@@ -40,7 +40,7 @@ Try it first	Essayer d'abord
 Text installer	Mode texte
 Install	Installer
 It cannot be installed: %s	Installation impossible : %s
-no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	Aucun disque IDE trouvé.\nEn machine virtuelle, reliez-le à IDE. SATA n'est pas pris en charge.
+no disk was found.\nIDE, SATA (AHCI) and NVMe disks can be used. If the firmware has a setting for SATA, choose AHCI, not RAID.	Aucun disque trouvé.\nLes disques IDE, SATA (AHCI) et NVMe sont utilisables. Si le firmware a un réglage SATA, choisissez AHCI, pas RAID.
 the disk is too small	le disque est trop petit
 the system on the CD cannot be read	le système du CD est illisible
 cannot read the disk	lecture du disque impossible
@@ -178,3 +178,4 @@ Type a new password.	Saisissez un nouveau mot de passe.
 The two new passwords are not the same.	Les nouveaux mots de passe diffèrent.
 The password now is wrong.	Mot de passe actuel incorrect.
 Computer name and time	Nom et heure de l'ordinateur
+Choose the disk. Everything on it will be erased.	Choisissez le disque. Tout son contenu sera effacé.

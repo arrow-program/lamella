@@ -50,10 +50,10 @@ static struct inode *proc_find(struct inode*d,const char*n){
   return NULL;
 }
 static void cpuid(u32 l,u32*r){ __asm__("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2]),"=d"(r[3]):"a"(l),"c"(0)); }
-static int cpuinfo(char*b,int max){   // What this CPU really has. Start scripts and programs look for names in "flags"
+static int cpuinfo(char*b,int max,int c){   // What this CPU really has. Start scripts and programs look for names in "flags"
   static const struct { u8 w,bit,avx; const char*n; } f[]={{0,0,0,"fpu"},{0,4,0,"tsc"},{0,5,0,"msr"},{0,6,0,"pae"},{0,8,0,"cx8"},{0,9,0,"apic"},{0,11,0,"sep"},{0,13,0,"pge"},{0,15,0,"cmov"},{0,16,0,"pat"},{0,19,0,"clflush"},{0,23,0,"mmx"},{0,24,0,"fxsr"},{0,25,0,"sse"},{0,26,0,"sse2"},{3,11,0,"syscall"},{3,20,0,"nx"},{3,29,0,"lm"},{1,0,0,"pni"},{1,1,0,"pclmulqdq"},{1,9,0,"ssse3"},{1,12,1,"fma"},{1,13,0,"cx16"},{1,19,0,"sse4_1"},{1,20,0,"sse4_2"},{1,22,0,"movbe"},{1,23,0,"popcnt"},{1,25,0,"aes"},{1,26,1,"xsave"},{1,28,1,"avx"},{1,29,1,"f16c"},{1,30,0,"rdrand"},{4,0,0,"lahf_lm"},{4,5,0,"abm"},{2,3,0,"bmi1"},{2,5,1,"avx2"},{2,8,0,"bmi2"},{2,9,0,"erms"},{2,18,0,"rdseed"},{2,19,0,"adx"},{2,29,0,"sha_ni"}};
   u32 a[4],v[4],x[4],s[4]={0},e[4],w[5]; char ven[13]={0},name[49]={0}; cpuid(0,v); memcpy(ven,&v[1],4); memcpy(ven+4,&v[3],4); memcpy(ven+8,&v[2],4); cpuid(1,a); if(v[0]>=7) cpuid(7,s); cpuid(0x80000000,x); cpuid(0x80000001,e); if(x[0]>=0x80000004) for(int i=0;i<3;i++) cpuid(0x80000002+i,x),memcpy(name+i*16,x,16); w[0]=a[3]; w[1]=a[2]; w[2]=s[1]; w[3]=e[3]; w[4]=e[2];
-  int fam=a[0]>>8&15,mod=a[0]>>4&15; if(fam==6||fam==15) mod|=a[0]>>12&0xf0; if(fam==15) fam+=a[0]>>20&255; char*nm=name; while(*nm==' ') nm++; int n=ksnprintf(b,max,"processor\t: 0\nvendor_id\t: %s\ncpu family\t: %d\nmodel\t\t: %d\nmodel name\t: %s\nstepping\t: %d\nphysical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nflags\t\t:",ven,fam,mod,*nm?nm:"x86-64 CPU",a[0]&15);
+  int fam=a[0]>>8&15,mod=a[0]>>4&15; if(fam==6||fam==15) mod|=a[0]>>12&0xf0; if(fam==15) fam+=a[0]>>20&255; char*nm=name; while(*nm==' ') nm++; int n=ksnprintf(b,max,"processor\t: %d\nvendor_id\t: %s\ncpu family\t: %d\nmodel\t\t: %d\nmodel name\t: %s\nstepping\t: %d\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nflags\t\t:",c,ven,fam,mod,*nm?nm:"x86-64 CPU",a[0]&15,ncpu,c,ncpu);
   for(int i=0;i<(int)(sizeof f/sizeof*f);i++) if((w[f[i].w]>>f[i].bit&1)&&(!f[i].avx||(a[2]>>27&1))) n+=ksnprintf(b+n,max-n," %s",f[i].n); return n+ksnprintf(b+n,max-n,"\n\n"); }
 static int proc_text(struct inode*i,char*b,int max){
   struct task*t=i->pid?find_task(i->pid):NULL; if(i->proc>=20&&!t) return -ESRCH;
@@ -64,9 +64,9 @@ static int proc_text(struct inode*i,char*b,int max){
   case 11: return ksnprintf(b,max,"%lu.%02lu 0.00\n",up/1000000000,up/10000000%100);
   case 12: return ksnprintf(b,max,"Lamella version %s (Linux ABI 6.1.0 compatible)\n",VERSION);
   case 13: return ksnprintf(b,max,"lamfs / lamfs rw 0 0\nproc /proc proc rw 0 0\ndevfs /dev devfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n");
-  case 14: return cpuinfo(b,max);
+  case 14: for(int c=0;c<ncpu&&max-n>1600;c++) n+=cpuinfo(b+n,max-n,c); return n;
   case 15: return ksnprintf(b,max,"0.00 0.00 0.00 1/1 1\n");
-  case 16: { u64 u=0,s=0; for(struct task*q=tasks;q;q=q->next) u+=q->utime,s+=q->stime; return ksnprintf(b,max,"cpu  %lu 0 %lu %lu 0 0 0 0 0 0\ncpu0 %lu 0 %lu %lu 0 0 0 0 0 0\nbtime %lu\n",u,s,ticks-u-s,u,s,ticks-u-s,(wall_ns()-up)/1000000000); }
+  case 16: { u64 u=0,s=0; for(struct task*q=tasks;q;q=q->next) u+=q->utime,s+=q->stime; u64 all=ticks*ncpu; n=ksnprintf(b,max,"cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n",u,s,all>u+s?all-u-s:0); for(int c=0;c<ncpu;c++){ u64 a=cpus[c].ut,k=c?0:s; n+=ksnprintf(b+n,max-n,"cpu%d %lu 0 %lu %lu 0 0 0 0 0 0\n",c,a,k,ticks>a+k?ticks-a-k:0); } return n+ksnprintf(b+n,max-n,"btime %lu\n",(wall_ns()-up)/1000000000); }
   case 18: for(int k=0;k<512;k++) if(sys_missing[k>>3]>>(k&7)&1) n+=ksnprintf(b+n,max-n,"%d\n",k); return n;
   case 17: return ksnprintf(b,max,"\tlamfs\nnodev\tproc\nnodev\ttmpfs\n");
   case 20: return ksnprintf(b,max,"%d (%s) %c %d %d %d 1025 0 0 0 0 0 0 %lu %lu 0 0 20 0 %d 0 %lu %lu %lu 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",t->pid,t->name,state,t->parent?t->parent->pid:0,t->pgid,t->sid,t->utime,t->stime,t->live,t->start,vs,rss);
@@ -173,7 +173,7 @@ i64 sys_open(struct inode*base,const char*path,int fl,u32 mode){
   if(i->proc>=10&&(fl&3)){ iput(i); return -EACCES; }
   if((fl&3)&&i->type==T_REG&&(i->mode&06000)&&current->fsuid) i->mode&=~06000;   // Changed by someone else than root: it may no longer run as its owner
   struct file*f=file_new(); if(!f){ iput(i); return -ENOMEM; } f->ino=i; f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC);
-  if(i->proc>=10){ f->text=kmalloc(16384); int n=f->text?proc_text(i,f->text,16384):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
+  if(i->proc>=10){ int z=i->proc==14?65536:16384; f->text=kmalloc(z); int n=f->text?proc_text(i,f->text,z):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
   if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kmalloc(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
   int e=0; if(i->type==T_FIFO) e=fifo_open(f); else if(i->dev==DEV_PTMX) e=ptmx_open(f); else if(i->dev==DEV_PTS) e=pts_open(f,fl&0400); else if(i->dev==DEV_INPUT){ e=in_start(); f->wr=!e; } else if(i->dev==DEV_TTY&&!tty_of(f)) e=-ENXIO; else if(i->dev==DEV_USB) e=usb_init(); else if(i->dev==DEV_USB0) e=usb_open(); else if(i->dev==DEV_HDB) e=hdb_find(); else if(i->dev==DEV_HDA) e=hda_find(); else if(i->dev==DEV_LIVE&&!(BOOT->flags&BF_LIVE)) e=-ENXIO;
   if(e){ file_put(f); return e; }

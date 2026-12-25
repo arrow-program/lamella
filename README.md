@@ -12,9 +12,10 @@ The installer opens by itself. It asks for the language, the disk, how you use t
 - **How you use it:** the desktop at the start, the command line with the desktop ready, or the command line only. The last one leaves the desktop out completely, for very old or slow computers.
 - **Text installer:** press Esc and type `install`, or choose it on the first page. With less than about 48 MB of memory, or without graphics, only this one is used. It is in English.
 
-- **Everything on the first IDE disk is erased** (if Lamella is already there, `/home` can be kept). Do not use a computer that holds important data. Try it in a virtual machine first.
-- You need: a 64-bit PC or virtual machine that starts with BIOS, 64 MB of memory (40 MB is enough for the text installer and the command line), and an IDE disk of 65 MB or more. UEFI-only PCs and SATA / NVMe disks are not supported yet.
-- In VirtualBox, choose the type Other/Unknown (64-bit), turn EFI off, and connect the disk to an IDE controller. If you want to use `apt`, make a dynamic disk of 4 GB or more.
+- **Everything on the disk that you choose is erased** (if Lamella is already there, `/home` can be kept). With more than one disk, the installer lists them and never chooses by itself. The other disks are not written to. Still, do not use a computer that holds important data, and try it in a virtual machine first.
+- You need: a 64-bit PC or virtual machine with BIOS or UEFI, 64 MB of memory (40 MB is enough for the text installer and the command line. UEFI itself needs more, 128 MB is enough), and an IDE, SATA (AHCI) or NVMe disk of 65 MB or more.
+- With UEFI, turn Secure Boot off. If the settings of the firmware offer RAID or RST for the disks, choose AHCI. What is installed starts with both BIOS and UEFI.
+- In VirtualBox, choose the type Other/Unknown (64-bit). The disk can be on an IDE, SATA or NVMe controller, with EFI on or off. If you want to use `apt`, make a dynamic disk of 4 GB or more.
   Set the graphics controller to VMSVGA and the video memory to 32 MB. With VBoxVGA and VBoxSVGA, the window shows at most 50 pictures a second.
 - The ISO is also made to start when written directly to a USB stick (checked in QEMU, not on a real PC).
 
@@ -135,7 +136,7 @@ Then choose Chromium Web Browser from the menu at the bottom left, or type `chro
 - There is no sound yet, the pointer is always an arrow, Japanese cannot be typed (but it is shown: a Japanese font is installed together with the browser), and the clipboard is not shared with Lamella's own apps.
 - Google Chrome from its .deb should start in the same way (`google-chrome-stable`), but this has not been tested.
 - It is too heavy for the iPhone (UTM SE).
-- How it works: `x11` ([user/x11.c](user/x11.c)) is a small X11 server written from scratch. It gives every window of such a program a window of Lamella's desktop. The desktop and its own apps do not use it.
+- How it works: `x11` ([user/x11.c](user/x11.c)) is a small X11 server written from scratch. It gives every window of such a program a window of Lamella's desktop. Pictures come through shared memory (MIT-SHM), not through the connection. The desktop and its own apps do not use it.
 
 ## Desktop
 
@@ -187,7 +188,7 @@ If the new version does not start completely, the next start goes back to the ol
 | Go back to the old version | `update --rollback`, then `reboot` |
 | Start the other version just once | Hold Shift during the start |
 
-- In a virtual machine, connect `build/usb-update.img` (made by `python tools/usbimg.py`) as a USB disk. You can also connect `lamella.upd` as a second IDE disk.
+- In a virtual machine, connect `build/usb-update.img` (made by `python tools/usbimg.py`) as a USB disk. You can also connect `lamella.upd` as a second disk.
 - Released files are signed (Ed25519). From the internet, only files with the right signature are installed. For a USB stick, Lamella tells you when a file has no signature and asks first.
 - Lamella does not check that the server is the real one (it does not look at TLS certificates). A fake server still cannot get anything in, because the signature would not match.
 - It goes online only when you run `update` or choose Check online. It never does so by itself.
@@ -226,7 +227,7 @@ winrun (translates Win32)       |                    |
 
 | Place | What it is |
 |---|---|
-| `boot/` | Boot loader for BIOS (2 stages). Decides which of the two systems to use |
+| `boot/` | Boot loaders: for BIOS (2 stages) and for UEFI (`efi.c`). They decide which of the two systems to use |
 | `kernel/mm.c` | Physical memory, paging, copy on write |
 | `kernel/proc.c` | Scheduler, fork / exec / wait, signals, threads |
 | `kernel/fs.c` | File tree in memory, `/proc`, pipes |
@@ -271,6 +272,8 @@ python tests/disk.py                              # disk: power loss, random ope
 python tests/usb.py                               # USB keyboards, mice and tablets
 python tests/cards.py                             # the same picture on every graphics card
 python tests/ide.py                               # disks and CDs in every place
+python tests/smp.py                               # several processor cores, AVX, shared memory (needs --test)
+python tests/uefi.py                              # UEFI, SATA, NVMe, more than one disk, PCs without the old timer (needs the ISO)
 python tests/utm.py                               # every graphics card
 python tests/vbox.py                              # start, screen and saving in VirtualBox
 python tests/resize.py                            # following the size of the window
@@ -300,18 +303,20 @@ The plan, and the order of work, is in [ROADMAP.md](ROADMAP.md).
 
 ## What it cannot do yet
 
-- SATA / NVMe and other disks (it starts, but cannot save files; use IDE)
-- Starting with UEFI
-- Installing next to another system, choosing partitions, and encrypting the disk. The installer always uses the whole first IDE disk
+- More than one processor core: programs run on all of them (up to 32), but only one core at a time can be inside the kernel, so work that is mostly files or starting programs does not get faster
+- Disks behind a RAID controller or on SCSI / virtio, disks with sectors of 4096 bytes, and more than 4 GB of memory (it starts, and uses the first 4 GB)
+- Secure Boot. Disks installed with 0.7 or older start only with BIOS, also after an update (install again and keep `/home` to change that)
+- With UEFI and a graphics card that Lamella does not know, the size of the screen stays as the firmware set it
+- Installing next to another system, choosing partitions, and encrypting the disk. The installer always uses a whole disk
 - Apps of the desktop in other languages than English
 - USB devices other than sticks, keyboards, mice, hubs and the tablet of QEMU. Hubs work on USB 1.1 only. If there are several USB 3 controllers, only the first one with something connected is used
-- UTM: choose the architecture x86_64 (i386 does not work) and turn UEFI off. To install, choose the system "Standard PC (i440FX)", because the disks of the standard Q35 are SATA.
+- UTM: choose the architecture x86_64 (i386 does not work). The settings for UEFI and Q35 are made to work too, but were only checked in QEMU, not on an iPhone.
 - Accepting connections from outside (servers), IPv6, wireless LAN, sound, and Windows / Linux programs that open windows (console programs run in the desktop terminal)
 - 32-bit programs, .NET programs, and programs that use a Windows API that is not there yet (the name of the function is shown and the program ends)
 - Typing Japanese, and showing it in the terminal or on the text screen (it becomes `?`). Files and other windows can show it, up to JIS level 1 kanji
 - Copying, moving, deleting and renaming in Files (use `cp` `mv` `rm` in the terminal)
 - More than one CPU, more than 4 GB of memory
-- Not checked on a real PC (only in QEMU, BIOS start only, no UEFI)
+- Not checked on a real PC (only in QEMU and VirtualBox, with BIOS and with UEFI)
 
 ## What is not included
 

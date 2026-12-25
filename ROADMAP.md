@@ -22,7 +22,7 @@
 
 How the order is chosen: **start with what everyone uses.**
 
-1. Common base: a file system on the disk (done), USB keyboards and mice (done), users and permissions (done), UEFI, SATA, NVMe. Every use needs these, and they make it possible to install on a real PC
+1. Common base: a file system on the disk (done), USB keyboards and mice (done), users and permissions (done), UEFI, SATA and NVMe (done, not checked on a real PC), more than one processor core (done). Every use needs these, and they make it possible to install on a real PC
 2. Server: accepting connections, SSH, services. No graphics drivers are needed, and it builds on the network that is already there
 3. Network management: add forwarding, a firewall and overview screens on top of 2
 4. ARM64: Raspberry Pi and others. The door to TVs and phones
@@ -50,7 +50,7 @@ The number of instructions does not depend on the speed of the PC, so it shows h
 | Stage | Contents | How to tell it is done |
 |---|---|---|
 | 0. Check on a real device (done) | In UTM SE (x86_64, i440FX, IDE, UEFI off) it could be used from the serial terminal right away. With the graphics card set to VGA it also showed on the screen. In 0.6 installing and the desktop work too, with the keyboard on the screen of an iPhone. bochs-display and virtio-gpu were added later (not checked on an iPhone). `time sha256sum /bin/kbox` takes 0.042 seconds | The prompt appears and keys work |
-| 1. Base (partly done) | Done: file system on the disk, DMA for IDE. Left: a better timer | Almost no CPU while waiting, and all files are still there after a restart |
+| 1. Base (partly done) | Done: file system on the disk, DMA for IDE, SATA and NVMe, starting with UEFI, the timer of the CPU where the old one is missing, several processor cores, AVX. Left: more than 4 GB of memory | Almost no CPU while waiting, and all files are still there after a restart |
 | 1.5 Updates (done) | Done: two copies of the system, going back by itself, updates from a USB stick, a second disk or the internet, signatures. Left: replacing single parts | It always starts, even after a power loss or with a broken version |
 | 2. Choosing what to install (partly done) | Done: start from the ISO and choose groups. Debian packages can be added and removed later (`apt`). Left: adding and removing the groups of Lamella itself later | It starts with only the required parts, and more can be added later |
 | 3. Drawing (done) | Frame buffer, drawing only changes, mouse pointer, `/dev/input`, following the size of the window, TrueType (smooth and ClearType). Touch is not checked | The pointer moves by touch |

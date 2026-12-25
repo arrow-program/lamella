@@ -14,7 +14,7 @@ def go(c):
         img = d / "hd.img"; img.write_bytes(b""); os.truncate(img, 80 << 20); x = d / "other.img"; x.write_bytes(b"keep me " * 131072 * 66)
         D = dev("hd", hd, img, 1, 1); X = dev("hd", other, x, 2, 2) if other is not None else ()
         v = up(*dev("cd", cd, ISO, 0, 0), *D, *X); v.boot(40); v.send("install\n")
-        for want, say in ((r"Enter to go on.*: ", ""), (r"yes.*: ", "yes")): v.until(want, 20); v.send(say + "\n")
+        for want, say in ((r"Enter: 1.*: ", "2"), (r"Enter to go on.*: ", ""), (r"Your name.*: ", ""), (r"yes.*: ", "yes")): v.until(want, 20); v.send(say + "\n")
         v.until(r"nstalled|Done|done", 60); v.until(r"# (\x1b\[K)?", 20); v.close()
         v = up(*D, *X); v.boot(40); ok("starts from the disk", "state ok" in (s := v.run("cat /dev/boot")), s); v.run("echo kept > /home/k; echo changed > /etc/motd; sync"); v.close()
         v = up(*dev("cd", cd, ISO, 0, 9), *D, *X); v.boot(40); ok("files are kept, also with the CD in", v.run("cat /home/k") == "kept" and v.run("cat /etc/motd") == "changed"); s = v.run("startup log | grep 'K4 '"); ok("uses DMA", "DMA" in s, " ".join(s.split())[:60])

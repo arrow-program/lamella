@@ -14,6 +14,7 @@ static u32 sum(const u8*p,u32 n,u32 s){ for(;n>1;p+=2,n-=2) s+=g16(p); if(n) s+=
 static u32 rnd32(void){ u32 v; krand(&v,4); return v; }
 
 // ---- Record of the traffic (the network app reads it) ----  Only the other side, size and direction are kept. Never the contents
+int net_addr(u32*a,u8*m){ a[0]=__builtin_bswap32(ip); a[1]=0; for(u32 v=mask;v;v&=v-1) a[1]++; memcpy(m,nic_mac,6); return on&&ip; }   // Address, length of the network part, hardware address. 0: not connected
 static struct nlog { u32 ms,ip; u16 lport,rport,len; u8 proto,out,fl,x[3]; } nlog[256]; static u32 nseq; static struct { u32 ip; char host[48]; } names[16]; static int nni;
 static void note(int out,u32 peer,int proto,const u8*t,u32 l,u32 tot){ struct nlog*e=&nlog[nseq++%256]; memset(e,0,sizeof*e); e->ms=now_ns()/1000000; e->ip=peer; e->len=tot; e->proto=proto; e->out=out; if((proto==6||proto==17)&&l>=8){ e->lport=g16(t+(out?0:2)); e->rport=g16(t+(out?2:0)); if(proto==6&&l>=14) e->fl=t[13]; } }
 i64 net_mon(u64*pos,u64 u,u64 n){ if(!*pos||*pos>(u64)nseq+1) *pos=(u64)nseq+1; if(nseq+1-*pos>256) *pos=nseq+1-256; u64 k=0; while(*pos<=nseq&&k+sizeof(struct nlog)<=n){ if(copy_to_user(u+k,&nlog[(*pos-1)%256],sizeof(struct nlog))) return -EFAULT; k+=sizeof(struct nlog); ++*pos; } return k; }

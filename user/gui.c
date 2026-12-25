@@ -29,6 +29,7 @@ static void icons_load(void){ i64 h=open("/lamella/icons.bin",O_CLOEXEC,0); stru
 static void logo(u32*o,int n){ static const u32 col[3]={0x8fd0ff,0x5aa9e6,0x3d7fc4}; double u=685./n,half=MAX(14,.45*u); for(int y=0;y<n;y++) for(int x=0;x<n;x++){ int hit[3]={0}; for(int i=0;i<64;i++){ double px=512+(x+(i%8+.5)/8-n/2.)*u,py=512+(y+(i/8+.5)/8-n/2.)*u; if(px>512) px=1024-px,py=1024-py; if(px>512-half) continue; double a=(507-px)/320; if(a<0) a=0;
     for(int k=0;k<3;k++){ double v=(py-352-k*160)/160; if(a+(v<0?-v:v)<=1&&(!k||v>=.3-1.1224*a)){ hit[k]++; break; } } }
   int t=hit[0]+hit[1]+hit[2]; u32 c=0; if(t) for(int sh=0;sh<24;sh+=8) c|=(((col[0]>>sh&255)*hit[0]+(col[1]>>sh&255)*hit[1]+(col[2]>>sh&255)*hit[2])/t)<<sh; *o++=c|(u32)(t*255/64)<<24; } }
+void g_logo(struct surf*s,int x,int y,int n){ static u32*b; static int bn; if(bn!=n){ b=realloc(b,n*n*4); logo(b,bn=n); } struct rect r; if(!r_and((struct rect){x,y,n,n},s->c,&r)) return; for(int yy=r.y;yy<r.y+r.h;yy++) for(int xx=r.x;xx<r.x+r.w;xx++){ u32 c=b[(yy-y)*n+xx-x],*p=s->px+(i64)(yy-s->oy)*s->stride+xx-s->ox; if(c>>24) *p=g_blend(*p,c&0xffffff,c>>24); } }
 // Draws 16x16 pictures from rectangles only. u is the size: 1=16 2=32 3=24 (24 is for the logo)
 void g_icon(struct surf*s,int x,int y,int u,int k){
   static int once; static u32*lg; if(!once) once=1,icons_load(); int n=u==3?24:16*u,at=u==1?0:u==3?256:256+576; const u32*q=icok[k]?ico+k*ISZ+at:NULL;
@@ -43,18 +44,23 @@ void g_icon(struct surf*s,int x,int y,int u,int k){
   case I_POWER: B(7,0,2,7,d); B(2,3,3,2,d); B(11,3,3,2,d); B(1,5,2,7,d); B(13,5,2,7,d); B(2,11,3,2,d); B(11,11,3,2,d); B(4,13,8,2,d); break;
   case I_DOC: B(2,0,12,16,T.dim); B(3,1,10,14,T.i3); for(int i=0;i<3;i++) B(4,4+i*3,8,1,T.i1); break;
   case I_NET: B(7,5,2,4,d); B(3,8,10,2,d); B(3,8,2,3,d); B(11,8,2,3,d); B(5,0,6,5,T.i2); B(1,11,6,5,T.i1); B(9,11,6,5,T.i1); break;   // Three connected machines
+  case I_TASKS: B(0,1,16,14,T.i1); B(1,2,14,12,T.term); B(3,9,2,4,T.i2); B(6,6,2,7,T.i2); B(9,4,2,9,T.i3); B(12,8,2,5,T.i2); break;   // Bars
   default: B(0,1,16,14,T.i1); B(1,5,14,9,T.i3); B(1,2,14,2,T.i2); } }
 
 // ---- The side of the app ----
 struct surf G; int gw,gh; static int sv=-1,ef=-1,serial,alive; static u64 bufsz;
 void gui_send(struct req*r){ r->pid=getpid(); r->serial=serial; if(write(sv,r,sizeof*r)==-32) exit(0); }
+static void give(const char*p){ struct st s; if(!SC(107,0,0,0,0)&&stat(GDIR,&s)>=0&&s.uid) SC(92,p,s.uid,s.gid,0); }   // A program run with sudo: the desktop of the user must be able to open it
 static int newbuf(int w,int h){
-  char p[64]; snprintf(p,64,GDIR"/%d.%d",(int)getpid(),++serial); u64 sz=((u64)w*h*4+4095)&~4095ULL; i64 f=open(p,O_RDWR|O_CREAT|O_TRUNC,0600); if(f<0) return -1; SC(77,f,sz,0,0); i64 m=sys6(9,0,sz,3,1,f,0); close(f); if(m<0){ unlink(p); return -1; }
+  char p[64]; snprintf(p,64,GDIR"/%d.%d",(int)getpid(),++serial); u64 sz=((u64)w*h*4+4095)&~4095ULL; i64 f=open(p,O_RDWR|O_CREAT|O_TRUNC,0600); if(f<0) return -1; give(p); SC(77,f,sz,0,0); i64 m=sys6(9,0,sz,3,1,f,0); close(f); if(m<0){ unlink(p); return -1; }
   if(G.px) SC(11,G.px,bufsz,0,0); G=(struct surf){(u32*)m,w,0,0,{0,0,w,h}}; bufsz=sz; gw=w; gh=h; return 0; }
+int gui_size(int w,int h){ if(newbuf(w,h)) return -1; struct req r={RQ_BUF}; r.w=w; r.h=h; gui_send(&r); return 0; }   // A card changes its own size. Draw before sending the damage
+static int bare; int gui_card(int w,int h){ bare=1; return gui_open("Lamella",w,h,I_LOGO); }
 int gui_open(const char*title,int w,int h,int icon){
   g_init(); sigset(13,(void*)1); sv=open(GDIR"/server",O_WR|04000|O_CLOEXEC,0); if(sv<0){ eprintf("%s: the desktop is not running (type: desktop)\n",title); return -1; }
-  char p[64]; snprintf(p,64,GDIR"/%d.ev",(int)getpid()); unlink(p); if(SC(133,p,010600,0,0)<0) return -1; ef=open(p,04000|O_CLOEXEC,0); if(newbuf(w,h)){ eprintf("%s: out of memory\n",title); return -1; }
-  struct req r={RQ_OPEN}; r.x=icon; r.w=w; r.h=h; snprintf(r.text,36,"%s",title); gui_send(&r); return 0; }
+  char p[64]; snprintf(p,64,GDIR"/%d.ev",(int)getpid()); unlink(p); if(SC(133,p,010600,0,0)<0) return -1; give(p); ef=open(p,04000|O_CLOEXEC,0); if(newbuf(w,h)){ eprintf("%s: out of memory\n",title); return -1; }
+  struct req r={RQ_OPEN}; r.x=icon; r.y=bare; r.w=w; r.h=h; snprintf(r.text,36,"%s",title); gui_send(&r); return 0; }
+void gui_hide(void){ close(ef); close(sv); ef=sv=-1; }   // The window goes, the program stays
 void gui_title(const char*t){ struct req r={RQ_TITLE}; snprintf(r.text,36,"%s",t); gui_send(&r); }
 void gui_damage(int x,int y,int w,int h){ struct rect o; if(!r_and((struct rect){x,y,w,h},(struct rect){0,0,gw,gh},&o)) return; struct req r={RQ_DAMAGE,0,0,o.x,o.y,o.w,o.h}; gui_send(&r); }
 void gui_frame(void){ struct req r={RQ_FRAME}; gui_send(&r); }
@@ -65,7 +71,7 @@ int gui_wait(struct uev*e,int fd,int ms){
     if(i==n){ i=n=0; struct pollfd p[2]={{ef,1,0},{fd,1,0}}; i64 r=SC(7,p,fd<0?1:2,ms,0); if(r==-4) continue; if(r==0){ e->type=EV_TIME; return 0; }
       if(p[0].re&1){ i64 k=read(ef,q,sizeof q); if(k>0) n=k/sizeof*q,alive=1; } else if(p[0].re&16){ if(alive) exit(0); SC(24,0,0,0,0); }   // The app ends when the server ends
       if(i==n){ if(fd>=0&&p[1].re){ e->type=EV_FD; e->code=p[1].re; return 1; } continue; } }
-    *e=q[i++]; if(i<n&&(e->type==EV_MOVE||e->type==EV_SIZE)&&q[i].type==e->type) continue;
+    *e=q[i++]; if(i<n&&(e->type==EV_MOVE||e->type==EV_SIZE)&&q[i].type==e->type) continue; if(i<n&&e->type==EV_WHEEL&&q[i].type==EV_WHEEL){ q[i].code+=e->code; continue; }
     if(e->type==EV_THEME) g_init();
     if(e->type==EV_SIZE){ if(e->w==gw&&e->h==gh) continue; if(newbuf(e->w,e->h)) continue; }
     return 1; } }

@@ -43,10 +43,11 @@ struct tio { u32 i,o,c,l; u8 line,cc[19]; };
 extern char **environ;
 void *memset(void*,int,u64); void *memcpy(void*,const void*,u64); void *memmove(void*,const void*,u64); int memcmp(const void*,const void*,u64);
 u64 strlen(const char*); int strcmp(const char*,const char*); int strncmp(const char*,const char*,u64); char *strcpy(char*,const char*); char *strchr(const char*,int); char *strrchr(const char*,int); char *strstr(const char*,const char*); char *strdup(const char*); int strcasecmp(const char*,const char*);
-i64 atoi(const char*); void *malloc(u64); void free(void*); void *realloc(void*,u64);
+struct mark { void*a; char*p; }; extern int m_tmp; struct mark m_mark(void); void m_drop(struct mark); i64 atoi(const char*); void *malloc(u64); void free(void*); void *realloc(void*,u64);
 typedef __builtin_va_list va_list;
 int vfmt(void(*put)(void*,char),void*ctx,const char*f,va_list ap);
 int snprintf(char*,u64,const char*,...); int printf(const char*,...); int eprintf(const char*,...); void putch(char); void puts_(const char*); void outn(const void*,u64); void flush(void); void exit(int) __attribute__((noreturn));
-char *getenv(const char*); void sigset(int s,void*h); int tty_raw(struct tio*save,int on); const char *errstr(i64); char *readline_fd(int fd,int *len); // Returns one line from malloc (with its newline). NULL at the end
+// tz_off: seconds to add to t for the local time. The rule is in /etc/TZ, as POSIX writes it (EST5EDT,M3.2.0,M11.1.0)
+char *getenv(const char*); const char*homef(const char*n); i64 tz_off(i64 t); void tz_load(void); void sigset(int s,void*h); int tty_raw(struct tio*save,int on); const char *errstr(i64); char *readline_fd(int fd,int *len); // Returns one line from malloc (with its newline). NULL at the end
 char *slurp(int fd,u64*len); u64 now_ms(void); int glob_match(const char*p,const char*s); void sort_ptrs(char**,int,int(*)(const char*,const char*));
 int main(int,char**);

@@ -71,7 +71,7 @@ def crash(seed=1):
 
 def ops(seed=1):
     """Goes on with random actions and compares a model on the PC, the contents of the disk and the contents after a restart"""
-    b = Box(f"random actions {seed}"); r = random.Random(seed); v = b.up(); m = {"/home/t": None, "/usr": None}; v.run("mkdir /home/t /usr"); boots = 0
+    b = Box(f"random actions {seed}"); r = random.Random(seed); v = b.up(); m = {"/home/t": None, "/usr": None}; v.run("rm -r /usr; mkdir /home/t /usr"); boots = 0
     dirs = lambda: [p for p, x in m.items() if x is None]; files = lambda: [p for p, x in m.items() if x is not None]; under = lambda p: [q for q in m if q == p or q.startswith(p + "/")]; links = {}   # links: path -> group with the same contents
     def new(): return f"{r.choice(dirs())}/{r.choice('abcdefgh')}{r.randrange(30)}"
     def setf(p, x):

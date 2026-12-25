@@ -123,21 +123,21 @@ static const char us0[]="\0\0331234567890-=\177\tqwertyuiop[]\r\0asdfghjkl;'`\0\
 static const char us1[]="\0\033!@#$%^&*()_+\177\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?\0*\0 ";
 static const char jp0[]="\0\0331234567890-^\177\tqwertyuiop@[\r\0asdfghjkl;:`\0]zxcvbnm,./\0*\0 ";
 static const char jp1[]="\0\033!\"#$%&'()\0=~\177\tQWERTYUIOP`{\r\0ASDFGHJKL+*~\0}ZXCVBNM<>?\0*\0 ";
-static int keyc; static void keys(const char*s){ if(in_open) in_push(IE_KEY,0x100+keyc,0,0); else while(*s) tty_input(*s++); }
-static void kput(int c){ if(in_open) in_push(IE_KEY,c,0,0); else tty_input(c); }
+static int keyc,kx; static void keys(const char*s){ if(in_open) in_push(IE_KEY,0x100+keyc,keyc|kx<<8,0); else while(*s) tty_input(*s++); }
+static void kput(int c){ if(in_open) in_push(IE_KEY,c,keyc|kx<<8,0); else tty_input(c); }
 void kbd_irq(void){ int st; while((st=inb(0x64))&1&&st!=0xff){ u8 c=inb(0x60); if(st&0x20) mouse_byte(c); else kbd_scan(c); } }
 // One byte of scan code. USB keyboards are translated to these too (kernel/usb.c)
 void kbd_scan(u8 c){
   static int shift,ctrl,alt,win,caps,e0;
   do { if(c==0xe0){ e0=1; continue; }
-    int up=c&0x80,x=e0; c&=0x7f; e0=0; keyc=c;
+    int up=c&0x80,x=e0; c&=0x7f; e0=0; keyc=c; kx=x;
     if(!x&&(c==0x2a||c==0x36)){ shift=!up; continue; } if(x&&c==0x2a) continue;
-    if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up) continue; if(c==1&&splash_on){ splash_key(); continue; } if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,0,0); continue; }
+    if(c==0x1d){ ctrl=!up; continue; } if(c==0x38){ alt=!up; kmods=shift|ctrl<<1|alt<<2; continue; } if(x&&(c==0x5b||c==0x5c)) win=!up; kmods=shift|ctrl<<1|alt<<2|win<<3; if(up){ if(in_open&&!(x&&c==0x2a)) in_push(IE_UP,0,c|x<<8,0); continue; } if(c==1&&splash_on){ splash_key(); continue; } if(in_open&&((c>=0x3b&&c<=0x44)||c==0x57||c==0x58)){ in_push(IE_KEY,0x100+c,c,0); continue; }
     if(c==0x3a){ caps^=1; continue; }
     if(x||(c>=0x47&&c<=0x53)){
       switch(c){ case 0x48: keys("\033[A"); break; case 0x50: keys("\033[B"); break; case 0x4d: keys("\033[C"); break; case 0x4b: keys("\033[D"); break;
       case 0x47: keys("\033[H"); break; case 0x4f: keys("\033[F"); break; case 0x49: keys("\033[5~"); break; case 0x51: keys("\033[6~"); break;
-      case 0x53: keys("\033[3~"); break; case 0x52: keys("\033[2~"); break; case 0x1c: kput('\r'); break; case 0x35: kput('/'); break; case 0x5b: case 0x5c: if(in_open) in_push(IE_KEY,0x15b,0,0); break; }
+      case 0x53: keys("\033[3~"); break; case 0x52: keys("\033[2~"); break; case 0x1c: kput('\r'); break; case 0x35: kput('/'); break; case 0x5b: case 0x5c: if(in_open) in_push(IE_KEY,0x15b,0x15b,0); break; }
       continue;
     }
     int k=0; if(c<0x3a) k=(keymap_jp?(shift?jp1:jp0):(shift?us1:us0))[c];
@@ -145,7 +145,7 @@ void kbd_scan(u8 c){
     if(!k) continue;
     if(caps&&((k>='a'&&k<='z')||(k>='A'&&k<='Z'))) k^=32;
     if(ctrl){ if(k==' ') k=0; else k&=0x1f; }
-    if(in_open) in_push(IE_KEY,k&255,0,0); else { if(alt) tty_input(27); tty_input(k); }
+    if(in_open) in_push(IE_KEY,k&255,c,0); else { if(alt) tty_input(27); tty_input(k); }
   } while(0);
 }
 

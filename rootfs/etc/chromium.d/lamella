@@ -1,0 +1,3 @@
+# Read by the start script of Chromium (from Debian).
+# --no-sandbox: Lamella has no namespaces yet, so the sandbox of Chromium cannot start. --no-zygote: needs the sandbox. --disable-gpu: drawing is done by the CPU.
+export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --no-sandbox --no-zygote --disable-gpu --no-first-run --test-type"

@@ -8,6 +8,7 @@ void *memmove(void*d,const void*s,u64 n){ u8*a=d; const u8*b=s; if(a+8<=b||a==b|
 int memcmp(const void*a,const void*b,u64 n){ const u8*x=a,*y=b; for(;n--;x++,y++) if(*x!=*y) return *x-*y; return 0; }
 u64 strlen(const char*s){ u64 n=0; while(s[n]) n++; return n; }
 int strcmp(const char*a,const char*b){ while(*a&&*a==*b) a++,b++; return (u8)*a-(u8)*b; }
+char*strstr(const char*a,const char*b){ u64 n=strlen(b); for(;*a;a++) if(!strncmp(a,b,n)) return (char*)a; return n?NULL:(char*)a; }
 int strncmp(const char*a,const char*b,u64 n){ for(;n;n--,a++,b++){ if(*a!=*b) return (u8)*a-(u8)*b; if(!*a) break; } return 0; }
 char *strcpy(char*d,const char*s){ char*r=d; while((*d++=*s++)); return r; }
 

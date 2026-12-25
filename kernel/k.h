@@ -44,7 +44,7 @@ static inline void setcr3(u64 v){ __asm__ volatile("mov %0,%%cr3"::"r"(v):"memor
 // ---- lib.c ----
 void *memset(void*,int,u64); void *memcpy(void*,const void*,u64); void *memmove(void*,const void*,u64);
 int memcmp(const void*,const void*,u64); u64 strlen(const char*); int strcmp(const char*,const char*);
-int strncmp(const char*,const char*,u64); char *strcpy(char*,const char*);
+int strncmp(const char*,const char*,u64); char *strstr(const char*,const char*); char *strcpy(char*,const char*);
 int vfmt(char*, int, const char*, __builtin_va_list); int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
 
 // ---- mm.c ----
@@ -61,7 +61,7 @@ void *kmalloc(u64); void kfree(void*);
 struct inode;
 struct vma { u64 start,end; int prot,flags; struct inode *ino; u64 off, fend; struct vma *next; };
 struct mm { u64 cr3; int refs; struct vma *vmas; u64 brk0, brk; };
-enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000 };
+enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000, MAP_RO=1<<30 };   // MAP_RO: shared, from a file opened only for reading. It never becomes writable
 struct mm *mm_new(void); struct mm *mm_fork(struct mm*); void mm_put(struct mm*); void mm_switch(struct mm*);
 i64 mm_map(struct mm*, u64 addr, u64 len, int prot, int flags, struct inode*, u64 off, u64 fend);
 int mm_unmap(struct mm*, u64 s, u64 e); int mm_protect(struct mm*, u64 s, u64 e, int prot);
@@ -75,15 +75,16 @@ enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
 enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG, DEV_EVENT };
 struct dentry { struct dentry *next; struct inode *ino; u64 seq; u8 sys; char name[]; };   // sys: a name that came with the system
 struct ext { u32 at, blk, n; }; struct gone { struct gone *next; char name[]; };   // n pages of a file from page at are in blocks from blk / name of a deleted system file
-struct inode { int type; u32 mode, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
+struct inode { int type; u32 mode, uid, gid, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
   u64 *pgs; u64 npgs; char *link; int dev; int proc, pid; struct pipe *pipe;
-  struct dentry *last, *cur; struct gone *gone; struct ext *ext; u32 nx, cx, nd, chgs, hid; u8 vol, base, mod, attr, ins, hom, pkg; u32 sys; u8 *mem; u64 bsz; struct inode *ln, *lp; };   // vol: never saved  base: the first bsz bytes are inside the system (from sys on the disk, or mem). The rest is in kernel/disk.c
+  struct dentry *last, *cur; struct gone *gone; struct ext *ext; u32 nx, cx, nd, chgs, hid; u8 seal, vol, base, mod, attr, ins, hom, pkg; u32 sys; u8 *mem; u64 bsz; struct inode *ln, *lp; };   // seal: what may no longer be done to a memfd (F_SEAL_*)  vol: never saved  base: the first bsz bytes are inside the system (from sys on the disk, or mem). The rest is in kernel/disk.c
 struct pipe { u8 *buf; u32 r, w, readers, writers; };
 #define PIPESZ 65536
 struct tty; struct file { struct tty *tty; int refs, flags; struct inode *ino; u64 pos; struct pipe *pipe; int wr; char *text; u64 textlen; struct sock *sk; struct ux *ux; struct ev *ev; int watched; };   // watched: how many epolls watch it
-#define NFD 256
-struct files { int refs; struct file *fd[NFD]; u8 cloexec[NFD]; struct inode *cwd; u32 umask; };
+#define NFD 4096   // The most open files of one process. The table starts with 64 and grows
+struct files { int refs, n; struct file **fd; u8 *cloexec; struct inode *cwd; u32 umask; }; int fd_room(struct files*, u32 n); struct files *files_new(const struct files *from);
 extern struct inode *root;
+struct task; int perm(struct inode*, int want); int owns(struct inode*); int in_group(u32 gid); int can_del(struct inode *dir, struct inode*); int can_signal(struct task*);   // want: 4=read 2=write 1=run or enter
 void fs_init(void); int fs_load_tar(u8*, u64, u32 lba); void fs_built(void);
 struct inode *inode_new(int type, u32 mode); void iput(struct inode*); struct inode *iget(struct inode*);
 int namei(struct inode *base, const char *path, int follow, struct inode **out);
@@ -106,10 +107,11 @@ enum { RUN, SLEEP, STOPPED, ZOMBIE };
 struct sigact { u64 handler, flags, restorer, mask; };
 struct sighand { int refs; struct sigact a[65]; };
 struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, code, dead; struct task *parent, *leader;
-  u64 kstack, rsp; struct mm *mm; struct files *files; struct sighand *sig; void *chan; u64 wake, wns; int timedout, hot;
+  u64 kstack, rsp; struct mm *mm; struct files *files; struct sighand *sig; void *chan; u64 wake, wns; int timedout, hot; u64 caps;
   u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
   u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
-  u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen; u8 fpu[512+16]; };
+  u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen;
+  u32 uid, euid, suid, fsuid, gid, egid, sgid, fsgid, grp[32]; int ngrp, nnp; u8 fpu[512+16]; };   // Who runs it. Files are checked with fsuid and fsgid. nnp: no new privileges (setuid programs do not change the user)
 #define KSTK 2     // Kernel stack of each process: 16KB
 extern struct task *current, *tasks; extern u64 ticks;
 #define FPU(t) ((void*)(((u64)(t)->fpu + 15) & ~15ULL))
@@ -140,7 +142,7 @@ struct tty *tty_of(struct file*); void tty_put(struct tty*); int ptmx_open(struc
 i64 ptmx_read(struct tty*, u64, u64, int); i64 ptmx_write(struct tty*, u64, u64); int ptmx_poll(struct tty*);
 
 // ---- input.c ----
-enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE };
+enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE, IE_UP };
 extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); extern u64 in_poll; void mouse_byte(u8);
 void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
@@ -165,13 +167,14 @@ extern u8 sys_missing[64];
 extern u32 poll_gen; extern u64 poll_next; struct ev; void ev_close(struct ev*); void ev_forget(struct file*); i64 ev_fd(u32, int); i64 ev_mem(int); int ev_poll(struct ev*); i64 ev_read(struct ev*, u64, u64, int nb); i64 ev_write(struct ev*, u64, u64, int nb);
 i64 tm_new(int clk, int fl); i64 tm_set(struct ev*, int fl, u64, u64 old); i64 tm_get(struct ev*, u64); i64 ep_new(int fl); i64 ep_ctl(struct ev*, int op, int fd, u64); i64 ep_wait(struct ev*, u64, int max, i64 ns);
 // ---- unix.c ----
+int net_addr(u32*a,u8*mac); int ev_netlink(struct ev*); void nl_tick(void); i64 nl_new(int type,int proto); i64 nl_call(struct ev*,int nr,u64,u64,u64,u64,u64,int nb); i64 in_new(int fl); i64 in_add(struct ev*);
 struct ux; i64 ux_socket(int type, u64 pair); void ux_close(struct ux*); i64 ux_send(struct ux*, u64 um, struct msg*, int fl, int nb); i64 ux_recv(struct ux*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 ux_rw(struct ux*, u64, u64, int nb, int w); int ux_poll(struct ux*); int ux_ready(struct ux*); i64 ux_ctl(struct ux*, int nr, u64, u64, u64, u64, int nb);
 int fd_alloc(struct file*, int cloexec); int fd_link(const char *path, char*, int max);
 void krand(void*, u64); void rand_mix(u64);
 
 // ---- update.c / usb.c ----
 int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);
-void kbd_scan(u8 c); void in_mouse(int abs, int b, int x, int y, int z);
+void kbd_scan(u8 c); void in_mouse(int abs, int b, int x, int y, int z); i64 in_speed(u64 percent);
 extern u32 usb_pcis[4], usb_seq, usb_secs; extern int usb_npci; int usb_start(char*,int); void usb_poll(void);
 enum { USB_STICK=1, HID_KBD, HID_MOUSE, HID_TABLET, USB_HUB }; struct usbif { int kind,ifn,in,out,min,mout,iv; }; int usb_parse(const u8*, int n, struct usbif*); void hid_report(int kind, u8 *last, const u8*, int n); void hid_gone(int kind, u8 *last); void hid_tick(void); int hid_tablet_ok(const u8*);
 extern u32 usb2_pcis[16]; extern int usb2_n; struct udev2; int usb2_init(void); int usb2_scan(void); int usb2_poll(void); int usb2_kinds(void); struct udev2 *usb2_stick(void); int usb2_bulk(struct udev2*, int in, u64 p, u32 n);   // USB 1.1 and 2.0 (kernel/usb2.c)

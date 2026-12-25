@@ -1,0 +1,180 @@
+@name	Deutsch
+Next	Weiter
+Back	Zurück
+Cancel	Abbrechen
+Close	Schließen
+Add	Hinzufügen
+Save	Speichern
+Allow	Erlauben
+Change	Ändern
+Show	Zeigen
+Hide	Verbergen
+On	An
+Off	Aus
+Done	Fertig
+none	keine
+Restart	Neustart
+Power off	Ausschalten
+Shell	Shell
+Try again	Nochmal
+Welcome to Lamella	Willkommen bei Lamella
+Version %s	Version %s
+Keyboard	Tastatur
+Japanese	Japanisch
+US	USA
+High contrast	Hoher Kontrast
+Language	Sprache
+More	Mehr
+More languages	Weitere Sprachen
+These come from the internet and are checked with the key of Lamella.	Sie kommen aus dem Internet und werden mit Lamellas Schlüssel geprüft.
+Getting the languages...	Sprachen werden geladen...
+The languages could not be loaded: %s	Sprachen konnten nicht geladen werden: %s
+there is no network	kein Netzwerk
+the file is not signed with the right key	die Datei hat nicht die richtige Signatur
+the file is damaged	die Datei ist beschädigt
+the server did not send it	der Server hat sie nicht gesendet
+it could not be saved	Speichern nicht möglich
+Try it from the CD, or put it on the disk of this computer.	Probiere es von CD oder kopiere es auf die Festplatte.
+Esc opens the shell	Esc öffnet die Shell
+Try it first	Zuerst testen
+Text installer	Text-Installer
+Install	Installieren
+It cannot be installed: %s	Installation nicht möglich: %s
+no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	Keine IDE-Festplatte gefunden.\nIn einer virtuellen Maschine an IDE anschließen. SATA wird noch nicht unterstützt.
+the disk is too small	die Festplatte ist zu klein
+the system on the CD cannot be read	das CD-System ist nicht lesbar
+cannot read the disk	Festplatte nicht lesbar
+cannot write to the disk	Schreiben nicht möglich
+Disk	Festplatte
+Where Lamella goes.	Ziel für Lamella.
+%d MB, %s	%d MB, %s
+has Lamella on it	Lamella ist darauf
+has an older Lamella on it	eine alte Lamella ist darauf
+has data on it	Daten sind darauf
+empty	leer
+On it now: %s	Jetzt darauf: %s
+Keep the files in /home	/home behalten
+Erase everything	Alles löschen
+The system is new, your files stay. In the next steps, use the same name as before and they are yours again.	Das System wird erneuert, deine Dateien bleiben. Nutze denselben Namen, dann gehören sie wieder dir.
+The files from before are gone for good.	Die alten Dateien sind endgültig weg.
+Everything on this disk will be erased. Nothing is written before the last step.	Die ganze Festplatte wird gelöscht. Vor dem letzten Schritt wird nichts geschrieben.
+Nothing is written before the last step.	Vor dem letzten Schritt wird nichts geschrieben.
+How you use it	Verwendung
+You can change what opens first later, in Settings or with startup.	Ändere später in Einstellungen oder mit startup, was zuerst startet.
+Desktop	Desktop
+Windows, mouse and apps open at the start.	Fenster, Maus und Apps starten sofort.
+Command line, with the desktop ready	Kommandozeile, Desktop bereit
+The shell opens first. Type desktop when you want windows.	Zuerst öffnet sich die Shell. Tippe desktop für Fenster.
+Command line only	Nur Kommandozeile
+No desktop at all. For very old or slow computers.	Kein Desktop. Für alte oder langsame Computer.
+What to install	Installation
+You can leave out what you do not need.	Lass weg, was du nicht brauchst.
+Kernel, shell, desktop	Kernel, Shell, Desktop
+Kernel, shell and basic commands	Kernel, Shell und Grundbefehle
+Smooth fonts and Japanese text	Glatte Schriften und Japanisch
+Windows programs (.exe)	Windows-Programme (.exe)
+BusyBox (extra Linux commands)	BusyBox (weitere Linux-Befehle)
+Debian packages from the net (apt)	Debian-Pakete aus dem Netz (apt)
+Together	Zusammen
+This computer	Dieser Computer
+Its name and where it is.	Name und Standort.
+Name of the computer	Computername
+Time zone	Zeitzone
+Network	Netzwerk
+Connected	Verbunden
+Not connected. You can go on without it	Nicht verbunden. Du kannst fortfahren
+No network card was found. Lamella works without one	Keine Netzwerkkarte. Lamella läuft auch ohne
+Tokyo, Osaka	Tokio, Osaka
+Seoul	Seoul
+Beijing, Hong Kong, Taipei	Peking, Hongkong, Taipeh
+Singapore, Kuala Lumpur	Singapur, Kuala Lumpur
+Bangkok, Hanoi, Jakarta	Bangkok, Hanoi, Jakarta
+India	Indien
+Dubai	Dubai
+Moscow	Moskau
+Istanbul	Istanbul
+Johannesburg	Johannesburg
+Athens, Helsinki, Kyiv	Athen, Helsinki, Kyiv
+Paris, Berlin, Rome, Madrid	Paris, Berlin, Rom, Madrid
+London, Dublin	London, Dublin
+UTC	UTC
+Sao Paulo	São Paulo
+New York, Toronto	New York, Toronto
+Chicago	Chicago
+Denver	Denver
+Los Angeles, Vancouver	Los Angeles, Vancouver
+Alaska	Alaska
+Hawaii	Hawaii
+Auckland	Auckland
+Sydney, Melbourne	Sydney, Melbourne
+Brisbane	Brisbane
+Your account	Dein Konto
+This person uses the computer and can change the system.	Diese Person nutzt den Computer und kann das System ändern.
+Name (small letters)	Name (Kleinbuchstaben)
+Password (empty: none)	Passwort (leer: keines)
+Password again	Passwort wiederholen
+Sign in by itself when the computer starts	Beim Start automatisch anmelden
+Without a user	Ohne Benutzer
+The two passwords are not the same.	Die Passwörter stimmen nicht überein.
+a name is needed	Name fehlt
+the name is too long	Name ist zu lang
+use small letters a-z, then also 0-9, - and _	Kleinbuchstaben a-z, dazu 0-9, - und _
+this name is used by the system	diesen Namen nutzt das System
+this name is already used	dieser Name ist schon vergeben
+the name of the computer needs 1 to 63 letters	Der Computername braucht 1 bis 63 Zeichen
+for the computer use a-z, 0-9 and -	für den Computer a-z, 0-9 und - nutzen
+Ready	Bereit
+Check it once more. The next button starts.	Prüfe alles. Weiter startet die Installation.
+Files	Dateien
+Parts	Teile
+User	Benutzer
+Computer	Computer
+/home is kept, everything else is erased	/home bleibt, der Rest wird gelöscht
+Everything on the disk is erased	Die Festplatte wird gelöscht
+The disk is empty	Die Festplatte ist leer
+%d of %d, starts with the %s	%d von %d, startet mit %s
+command line	Kommandozeile
+desktop	Desktop
+, no password	, kein Passwort
+, signs in by itself	, meldet sich automatisch an
+none (everything runs as root)	keiner (alles läuft als root)
+%s, %s, %s keyboard	%s, %s, Tastatur %s
+Erase and install	Löschen und installieren
+Install now	Jetzt installieren
+Installing	Installation
+Kernel and shell	Kernel und Shell
+Fonts and Japanese	Schriften und Japanisch
+Windows programs	Windows-Programme
+Debian packages (apt)	Debian-Pakete (apt)
+Checking	Prüfen
+Copying	Kopieren
+Verifying	Prüfen
+%s   %d%%   about %d seconds left	%s   %d%%   noch etwa %d Sekunden
+It did not work	Das hat nicht geklappt
+%s.\nNothing on this disk can start now. Choose Try again, or look at the disk in the shell.	%s.\nStart von der Festplatte unmöglich. Wähle Nochmal oder prüfe sie in der Shell.
+Lamella is installed	Lamella ist installiert
+Take out the CD, then restart.	Nimm die CD heraus und starte neu.
+Password	Passwort
+Sign in	Anmelden
+The password is wrong.	Das Passwort ist falsch.
+Permission	Berechtigung
+%s may not change the system. An administrator has to sign in and do it.	%s darf das System nicht ändern. Ein Admin muss es erledigen.
+Password of %s	Passwort von %s
+Add a user	Benutzer hinzufügen
+Update Lamella	Lamella aktualisieren
+Change a user	Benutzer ändern
+Remove a user	Benutzer entfernen
+Change what opens at the start	Ändern, was beim Start öffnet
+Change the name or the time zone	Name oder Zeitzone ändern
+Change how files are saved	Dateispeicherung ändern
+New user	Neuer Benutzer
+The files in /home will belong to this user.	Die Dateien in /home gehören diesem Benutzer.
+Administrator (may change the system)	Administrator (darf das System ändern)
+Change password	Passwort ändern
+Password now	Aktuelles Passwort
+New password	Neues Passwort
+New password again	Neues Passwort wiederholen
+Type a new password.	Gib ein neues Passwort ein.
+The two new passwords are not the same.	Die neuen Passwörter stimmen nicht überein.
+The password now is wrong.	Das aktuelle Passwort ist falsch.
+Computer name and time	Computername und Uhrzeit

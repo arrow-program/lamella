@@ -1,0 +1,5 @@
+#!/bin/sh
+# Starts Google Chrome (installed with apt from its .deb) with what it needs on Lamella: see /etc/chromium.d/lamella
+C=/opt/google/chrome/google-chrome
+[ -e $C ] || { echo "Google Chrome is not installed: apt install ./google-chrome-stable_current_amd64.deb"; exit 1; }
+exec $C --no-sandbox --no-zygote --disable-gpu --no-first-run --test-type "$@"

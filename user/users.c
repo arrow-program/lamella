@@ -1,0 +1,27 @@
+// Commands about users (part of kbox): id whoami groups users chown chgrp useradd userdel usermod
+#include "acct.h"
+static const char*me; static int rec,nof,bad;
+static int no(const char*s){ eprintf("%s: %s\n",me,s); return 1; }
+static void gname(u32 g,char*o){ if(ac_group(NULL,g,o)<0) snprintf(o,33,"%u",g); }
+const char*u_name(u32 id,int grp){ static char n[2][33]; static u32 last[2]; static int have[2]; grp=!!grp; if(!have[grp]||last[grp]!=id){ struct acct a; have[grp]=1; last[grp]=id; if(grp) gname(id,n[1]); else if(ac_find(NULL,id,&a)) snprintf(n[0],33,"%u",id); else strcpy(n[0],a.name); } return n[grp]; }   // For ls and stat
+static int num(const char*s,u32*o){ if(!*s) return -1; for(const char*p=s;*p;p++) if(*p<'0'||*p>'9') return -1; *o=atoi(s); return 0; }
+static void set(const char*p,u32 u,u32 g){ struct st s; i64 r=SC(nof||rec?94:92,p,u,g,0); if(r<0){ eprintf("%s: %s: %s\n",me,p,errstr(r)); bad=1; } if(!rec||lstat(p,&s)<0||!ISDIR(s.mode)) return; i64 f=open(p,0200000|O_CLOEXEC,0),m; if(f<0) return; char b[2048]; while((m=getdents(f,b,2048))>0) for(i64 q=0;q<m;){ struct dent*e=(void*)(b+q); q+=e->len; if(strcmp(e->name,".")&&strcmp(e->name,"..")){ char x[1024]; if(snprintf(x,1024,"%s/%s",p,e->name)<1024) set(x,u,g); } } close(f); }
+static int pw(char h[128]){ char a[160],b[160]; if(ac_prompt(0,"Password (Enter: none): ",a,129,0)<0||ac_prompt(0,"Again: ",b,129,0)<0) return no("stopped"); int r=strcmp(a,b); if(!r) ac_hash(a,h); memset(a,0,160); memset(b,0,160); return r?no("the two are not the same. Nothing was changed"):0; }
+int users_main(const char*n,int c,char**v){
+  me=n; struct acct a; int i=1; u32 uid=SC(107,0,0,0,0),gid=SC(108,0,0,0,0),g[33]; int ng;
+#define IS(x) !strcmp(n,x)
+  if(IS("whoami")){ printf("%s\n",u_name(uid,0)); return 0; }
+  if(IS("users")){ struct acct l[AC_MAX]; int k=ac_list(l,AC_MAX); char w[33]; int au=ac_auto(w); if(!k){ printf("There is only root. To add a user, type: useradd NAME\n"); return 0; } for(i=0;i<k;i++) printf("%-16s %-20s %s%s%s\n",l[i].name,l[i].home,ac_in(l[i].name,"sudo")?"administrator":"user",au&&!strcmp(w,l[i].name)?", signs in at the start":"",uid==0&&ac_open(l[i].name)?", no password":""); return 0; }
+  if(IS("id")||IS("groups")){
+    int o=0; for(;i<c&&v[i][0]=='-';i++) o=v[i][1]; if(i<c){ if(ac_find(v[i],0,&a)) return no("there is no such user"); uid=a.uid; g[0]=gid=a.gid; ng=1; if(ac_in(a.name,"sudo")) g[ng++]=27; } else { g[0]=gid; ng=SC(115,32,g+1,0,0); int k=1; for(int j=1;j<=ng;j++) if(g[j]!=gid) g[k++]=g[j]; ng=k; } char t[33];
+    if(o=='u'){ printf("%u\n",uid); return 0; } if(o=='g'){ printf("%u\n",gid); return 0; } if(IS("groups")){ for(int k=0;k<ng;k++){ gname(g[k],t); printf("%s%s",k?" ":"",t); } printf("\n"); return 0; }
+    gname(gid,t); printf("uid=%u(%s) gid=%u(%s) groups=",uid,u_name(uid,0),gid,t); for(int k=0;k<ng;k++){ gname(g[k],t); printf("%s%u(%s)",k?",":"",g[k],t); } printf("\n"); return 0; }
+  if(IS("chown")||IS("chgrp")){
+    for(;i<c&&v[i][0]=='-'&&v[i][1];i++) for(char*p=v[i]+1;*p;p++) if(*p=='R') rec=1; else if(*p=='h') nof=1; if(c-i<2) return no(IS("chown")?"usage: chown [-R] USER[:GROUP] FILE...":"usage: chgrp [-R] GROUP FILE..."); u32 u=~0u,gr=~0u; char w[80]; snprintf(w,80,"%s",v[i++]); char*q=IS("chgrp")?w:strchr(w,':');
+    if(IS("chown")){ if(q) *q++=0; if(*w){ if(!ac_find(w,0,&a)) u=a.uid; else if(num(w,&u)) return no("there is no such user"); if(q&&!*q) gr=ac_find(NULL,u,&a)?u:a.gid; } } if(q&&*q){ int k=ac_group(q,0,NULL); if(k>=0) gr=k; else if(num(q,&gr)) return no("there is no such group"); } for(;i<c;i++) set(v[i],u,gr); return bad; }
+  int admin=-1,au=-1,in=0,none=0,home=0; const char*who=NULL,*full="",*hash=NULL; for(;i<c;i++){ char*s=v[i]; if(!strcmp(s,"--admin")) admin=1; else if(!strcmp(s,"--no-admin")) admin=0; else if(!strcmp(s,"--auto")) au=1; else if(!strcmp(s,"--no-auto")) au=0; else if(!strcmp(s,"--stdin")) in=1; else if(!strcmp(s,"--no-password")) none=1; else if(!strcmp(s,"--home")) home=1; else if(!strcmp(s,"--name")&&i+1<c) full=v[++i]; else if(!strcmp(s,"--hash")&&i+1<c) hash=v[++i]; else if(s[0]!='-'&&!who) who=s; else who="-"; }
+  if(!who||who[0]=='-') return no(IS("useradd")||IS("adduser")?"usage: useradd [--admin] [--auto] [--no-password] [--name \"FULL NAME\"] NAME":IS("userdel")?"usage: userdel [--home] NAME    (--home: delete the files too)":"usage: usermod [--admin | --no-admin] [--auto | --no-auto] NAME"); const char*e; if(uid) return no("only root can change users (use sudo)");
+  if(IS("userdel")){ if((e=ac_del(who,home))) return no(e); printf("%s was removed.%s\n",who,home?"":" The files stay in /home."); return 0; }
+  if(IS("usermod")){ struct acct l[AC_MAX]; int k=ac_list(l,AC_MAX),other=0,is=0; for(int j=0;j<k;j++) if(!strcmp(l[j].name,who)) is=1; else other+=ac_in(l[j].name,"sudo"); if(!is) return no("there is no such user"); if(!admin&&!other) return no("this is the only administrator"); e=admin>=0?ac_admin(who,admin):NULL; char w[33]; if(!e&&au==1) e=ac_setauto(who); if(!e&&!au&&ac_auto(w)&&!strcmp(w,who)) e=ac_setauto(NULL); return e?no(e):0; }
+  if((e=ac_bad(who))) return no(e); char h[128]=""; if(hash) snprintf(h,128,"%s",hash); else if(in){ char p[160]; if(ac_line(0,p,129)>0) ac_hash(p,h); memset(p,0,160); } else if(!none&&pw(h)) return 1;
+  int first=!ac_list(&a,1); if((e=ac_add(who,full,h,admin==1))) return no(e); if(au==1) ac_setauto(who); printf("%s was added.%s\n",who,first?" The files in /home now belong to this user.\nNext time, Lamella starts with a sign in.":""); return 0; }

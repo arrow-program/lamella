@@ -1,0 +1,179 @@
+Next	次へ
+Back	戻る
+Cancel	やめる
+Close	閉じる
+Add	追加
+Save	保存
+Allow	許可
+Change	変更
+Show	表示
+Hide	隠す
+On	オン
+Off	オフ
+Done	完了
+none	なし
+Restart	再起動
+Power off	電源を切る
+Shell	シェル
+Try again	もう一度
+Welcome to Lamella	Lamella へようこそ
+Version %s	バージョン %s
+Keyboard	キーボード
+Japanese	日本語
+US	英語 (US)
+High contrast	高コントラスト
+Language	言語
+More	ほか
+More languages	ほかの言語
+These come from the internet and are checked with the key of Lamella.	インターネットから取り、Lamella の鍵で確かめます。
+Getting the languages...	言語を取っています...
+The languages could not be loaded: %s	言語を取れませんでした: %s
+there is no network	ネットにつながっていません
+the file is not signed with the right key	ファイルの署名が正しくありません
+the file is damaged	ファイルが壊れています
+the server did not send it	サーバーから届きませんでした
+it could not be saved	保存できませんでした
+Try it from the CD, or put it on the disk of this computer.	CD のまま試すか、このコンピューターのディスクに入れます。
+Esc opens the shell	Esc でシェルを開く
+Try it first	まず試す
+Text installer	文字だけの画面で
+Install	インストール
+It cannot be installed: %s	インストールできません: %s
+no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	IDE ディスクが見つかりません。\n仮想マシンでは、ディスクを IDE につないでください。SATA にはまだ対応していません。
+the disk is too small	ディスクが小さすぎます
+the system on the CD cannot be read	CD のシステムを読めません
+cannot read the disk	ディスクを読めません
+cannot write to the disk	ディスクに書けません
+Disk	ディスク
+Where Lamella goes.	Lamella を入れる場所です。
+%d MB, %s	%d MB、%s
+has Lamella on it	Lamella が入っています
+has an older Lamella on it	古い Lamella が入っています
+has data on it	データが入っています
+empty	空です
+On it now: %s	今の中身: %s
+Keep the files in /home	/home のファイルを残す
+Erase everything	すべて消す
+The system is new, your files stay. In the next steps, use the same name as before and they are yours again.	システムだけ新しくなり、ファイルは残ります。後の画面で前と同じ名前を使うと、また自分のファイルになります。
+The files from before are gone for good.	前のファイルは元に戻せません。
+Everything on this disk will be erased. Nothing is written before the last step.	このディスクの中身はすべて消えます。最後の画面までは何も書きません。
+Nothing is written before the last step.	最後の画面までは何も書きません。
+How you use it	使い方
+You can change what opens first later, in Settings or with startup.	最初に開くものは、後で設定か startup で変えられます。
+Desktop	デスクトップ
+Windows, mouse and apps open at the start.	窓とマウスとアプリで始まります。
+Command line, with the desktop ready	コマンドライン（デスクトップも入れる）
+The shell opens first. Type desktop when you want windows.	シェルで始まります。desktop と打つと窓が開きます。
+Command line only	コマンドラインだけ
+No desktop at all. For very old or slow computers.	デスクトップは入れません。とても古い・遅い機械向け。
+What to install	入れるもの
+You can leave out what you do not need.	いらないものは外せます。
+Kernel, shell, desktop	カーネル、シェル、デスクトップ
+Kernel, shell and basic commands	カーネル、シェル、基本のコマンド
+Smooth fonts and Japanese text	なめらかな文字と日本語
+Windows programs (.exe)	Windows のプログラム (.exe)
+BusyBox (extra Linux commands)	BusyBox（Linux のコマンド集）
+Debian packages from the net (apt)	Debian のパッケージ (apt)
+Together	合計
+This computer	このコンピューター
+Its name and where it is.	名前と場所を決めます。
+Name of the computer	コンピューターの名前
+Time zone	時間帯
+Network	ネット接続
+Connected	つながっています
+Not connected. You can go on without it	つながっていません。このまま進めます
+No network card was found. Lamella works without one	見つかりません。なくても使えます
+Tokyo, Osaka	東京、大阪
+Seoul	ソウル
+Beijing, Hong Kong, Taipei	北京、香港、台北
+Singapore, Kuala Lumpur	シンガポール、クアラルンプール
+Bangkok, Hanoi, Jakarta	バンコク、ハノイ、ジャカルタ
+India	インド
+Dubai	ドバイ
+Moscow	モスクワ
+Istanbul	イスタンブール
+Johannesburg	ヨハネスブルグ
+Athens, Helsinki, Kyiv	アテネ、ヘルシンキ、キーウ
+Paris, Berlin, Rome, Madrid	パリ、ベルリン、ローマ、マドリード
+London, Dublin	ロンドン、ダブリン
+UTC	協定世界時 (UTC)
+Sao Paulo	サンパウロ
+New York, Toronto	ニューヨーク、トロント
+Chicago	シカゴ
+Denver	デンバー
+Los Angeles, Vancouver	ロサンゼルス、バンクーバー
+Alaska	アラスカ
+Hawaii	ハワイ
+Auckland	オークランド
+Sydney, Melbourne	シドニー、メルボルン
+Brisbane	ブリスベン
+Your account	あなたのアカウント
+This person uses the computer and can change the system.	この人がコンピューターを使い、システムも変えられます。
+Name (small letters)	名前（英小文字）
+Password (empty: none)	パスワード（空ならなし）
+Password again	パスワードをもう一度
+Sign in by itself when the computer starts	起動したら自動でサインインする
+Without a user	利用者なし
+The two passwords are not the same.	2つのパスワードが違います。
+a name is needed	名前を入れてください
+the name is too long	名前が長すぎます
+use small letters a-z, then also 0-9, - and _	英小文字で始め、数字と - _ も使えます
+this name is used by the system	システムが使っている名前です
+this name is already used	もう使われている名前です
+the name of the computer needs 1 to 63 letters	コンピューターの名前は 1〜63 文字です
+for the computer use a-z, 0-9 and -	英小文字、数字、- を使えます
+Ready	確認
+Check it once more. The next button starts.	もう一度見てください。次のボタンで始まります。
+Files	ファイル
+Parts	部品
+User	利用者
+Computer	この機械
+/home is kept, everything else is erased	/home は残し、ほかは消します
+Everything on the disk is erased	ディスクの中身をすべて消します
+The disk is empty	ディスクは空です
+%d of %d, starts with the %s	%d / %d 個、最初に開くのは%s
+command line	コマンドライン
+desktop	デスクトップ
+, no password	、パスワードなし
+, signs in by itself	、自動でサインイン
+none (everything runs as root)	なし（すべて root で動きます）
+%s, %s, %s keyboard	%s、%s、%s キーボード
+Erase and install	消してインストール
+Install now	インストール開始
+Installing	インストール中
+Kernel and shell	カーネルとシェル
+Fonts and Japanese	文字と日本語
+Windows programs	Windows のプログラム
+Debian packages (apt)	Debian パッケージ (apt)
+Checking	確認中
+Copying	コピー中
+Verifying	照合中
+%s   %d%%   about %d seconds left	%s   %d%%   あと約 %d 秒
+It did not work	うまくいきませんでした
+%s.\nNothing on this disk can start now. Choose Try again, or look at the disk in the shell.	%s。\n今このディスクからは起動できません。もう一度試すか、シェルで調べてください。
+Lamella is installed	インストールできました
+Take out the CD, then restart.	CD を取り出してから、再起動してください。
+Password	パスワード
+Sign in	サインイン
+The password is wrong.	パスワードが違います。
+Permission	許可
+%s may not change the system. An administrator has to sign in and do it.	%s はシステムを変えられません。管理者がサインインして行ってください。
+Password of %s	%s のパスワード
+Add a user	利用者を追加します
+Update Lamella	Lamella を更新します
+Change a user	利用者の設定を変えます
+Remove a user	利用者を削除します
+Change what opens at the start	最初に開くものを変えます
+Change the name or the time zone	名前・時間帯・言語を変えます
+Change how files are saved	保存の設定を変えます
+New user	新しい利用者
+The files in /home will belong to this user.	/home のファイルはこの利用者のものになります。
+Administrator (may change the system)	管理者（システムを変えられる）
+Change password	パスワードの変更
+Password now	今のパスワード
+New password	新しいパスワード
+New password again	新しいパスワードをもう一度
+Type a new password.	新しいパスワードを入れてください。
+The two new passwords are not the same.	新しいパスワード2つが違います。
+The password now is wrong.	今のパスワードが違います。
+Computer name and time	名前・時間・言語

@@ -112,14 +112,14 @@ i64 mm_map(struct mm*m,u64 a,u64 len,int prot,int flags,struct inode*ino,u64 off
   if(!ino&&(flags&MAP_SHARED)){ ino=inode_new(T_REG,0600); if(!ino) return -ENOMEM; ino->size=len; ino->vol=1; off=0; } else if(ino) iget(ino);
   struct vma**pp=&m->vmas; while(*pp&&(*pp)->start<a) pp=&(*pp)->next;
   struct vma*n=kmalloc(sizeof*n); if(!n){ if(ino) iput(ino); return -ENOMEM; }
-  n->start=a; n->end=a+len; n->prot=prot; n->flags=flags&3; n->ino=ino; n->off=off; n->fend=fend?fend:~0ULL; n->next=*pp; *pp=n;
+  n->start=a; n->end=a+len; n->prot=prot; n->flags=flags&(3|MAP_RO); n->ino=ino; n->off=off; n->fend=fend?fend:~0ULL; n->next=*pp; *pp=n;
   return a;
 }
 int mm_protect(struct mm*m,u64 s,u64 e,int prot){
   if(split(m,s)||split(m,e)) return -ENOMEM;
   u64 at=s;
   for(struct vma*v=m->vmas;v&&at<e;v=v->next) if(v->start>=s&&v->end<=e){
-    if(v->start!=at) return -ENOMEM;
+    if(v->start!=at) return -ENOMEM; if((prot&PROT_W)&&(v->flags&MAP_RO)) return -EACCES;
     at=v->end; v->prot=prot; u64 va=v->start,*p;
     while((p=next_pte(m->cr3,&va,v->end))){
       // Take away write permission for now. On a write, mm_fault looks at the vma and gives it back

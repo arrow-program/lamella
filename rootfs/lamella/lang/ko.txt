@@ -1,0 +1,179 @@
+Next	다음
+Back	뒤로
+Cancel	취소
+Close	닫기
+Add	추가
+Save	저장
+Allow	허용
+Change	변경
+Show	표시
+Hide	숨김
+On	켬
+Off	끔
+Done	완료
+none	없음
+Restart	다시 시작
+Power off	전원 끄기
+Shell	셸
+Try again	다시 시도
+Welcome to Lamella	Lamella에 오신 것을 환영합니다
+Version %s	버전 %s
+Keyboard	키보드
+Japanese	일본어
+US	영어 (US)
+High contrast	고대비
+Language	언어
+More	더 보기
+More languages	다른 언어
+These come from the internet and are checked with the key of Lamella.	인터넷에서 받아 Lamella의 키로 확인합니다.
+Getting the languages...	언어를 받는 중...
+The languages could not be loaded: %s	언어를 받지 못했습니다: %s
+there is no network	네트워크가 없습니다
+the file is not signed with the right key	파일의 서명이 올바르지 않습니다
+the file is damaged	파일이 손상되었습니다
+the server did not send it	서버가 보내지 않았습니다
+it could not be saved	저장할 수 없습니다
+Try it from the CD, or put it on the disk of this computer.	CD에서 바로 써 보거나 이 컴퓨터의 디스크에 설치합니다.
+Esc opens the shell	Esc를 누르면 셸이 열립니다
+Try it first	먼저 써 보기
+Text installer	텍스트 설치
+Install	설치
+It cannot be installed: %s	설치할 수 없습니다: %s
+no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	IDE 디스크를 찾을 수 없습니다.\n가상 머신에서는 디스크를 IDE 컨트롤러에 연결하세요. SATA 디스크는 아직 지원하지 않습니다.
+the disk is too small	디스크가 너무 작습니다
+the system on the CD cannot be read	CD의 시스템을 읽을 수 없습니다
+cannot read the disk	디스크를 읽을 수 없습니다
+cannot write to the disk	디스크에 쓸 수 없습니다
+Disk	디스크
+Where Lamella goes.	Lamella를 설치할 곳입니다.
+%d MB, %s	%d MB, %s
+has Lamella on it	Lamella가 있음
+has an older Lamella on it	이전 Lamella가 있음
+has data on it	데이터가 있음
+empty	비어 있음
+On it now: %s	현재 내용: %s
+Keep the files in /home	/home의 파일 유지
+Erase everything	모두 지우기
+The system is new, your files stay. In the next steps, use the same name as before and they are yours again.	시스템은 새로 설치되고 파일은 남습니다. 다음 단계에서 이전과 같은 이름을 쓰면 다시 내 파일이 됩니다.
+The files from before are gone for good.	이전 파일은 되돌릴 수 없습니다.
+Everything on this disk will be erased. Nothing is written before the last step.	이 디스크의 모든 내용이 지워집니다. 마지막 단계 전에는 아무것도 쓰지 않습니다.
+Nothing is written before the last step.	마지막 단계 전에는 아무것도 쓰지 않습니다.
+How you use it	사용 방법
+You can change what opens first later, in Settings or with startup.	처음에 열리는 것은 나중에 설정이나 startup으로 바꿀 수 있습니다.
+Desktop	데스크톱
+Windows, mouse and apps open at the start.	창과 마우스, 앱으로 시작합니다.
+Command line, with the desktop ready	명령줄 (데스크톱도 설치)
+The shell opens first. Type desktop when you want windows.	셸이 먼저 열립니다. desktop을 입력하면 창이 열립니다.
+Command line only	명령줄만
+No desktop at all. For very old or slow computers.	데스크톱을 설치하지 않습니다. 아주 오래되거나 느린 컴퓨터용.
+What to install	설치할 항목
+You can leave out what you do not need.	필요 없는 것은 뺄 수 있습니다.
+Kernel, shell, desktop	커널, 셸, 데스크톱
+Kernel, shell and basic commands	커널, 셸, 기본 명령
+Smooth fonts and Japanese text	부드러운 글꼴과 일본어
+Windows programs (.exe)	Windows 프로그램 (.exe)
+BusyBox (extra Linux commands)	BusyBox (추가 Linux 명령)
+Debian packages from the net (apt)	Debian 패키지 (apt)
+Together	합계
+This computer	이 컴퓨터
+Its name and where it is.	이름과 위치를 정합니다.
+Name of the computer	컴퓨터 이름
+Time zone	시간대
+Network	네트워크
+Connected	연결됨
+Not connected. You can go on without it	연결 안 됨. 계속할 수 있습니다
+No network card was found. Lamella works without one	네트워크 카드가 없습니다. 없어도 됩니다
+Tokyo, Osaka	도쿄, 오사카
+Seoul	서울
+Beijing, Hong Kong, Taipei	베이징, 홍콩, 타이베이
+Singapore, Kuala Lumpur	싱가포르, 쿠알라룸푸르
+Bangkok, Hanoi, Jakarta	방콕, 하노이, 자카르타
+India	인도
+Dubai	두바이
+Moscow	모스크바
+Istanbul	이스탄불
+Johannesburg	요하네스버그
+Athens, Helsinki, Kyiv	아테네, 헬싱키, 키이우
+Paris, Berlin, Rome, Madrid	파리, 베를린, 로마, 마드리드
+London, Dublin	런던, 더블린
+UTC	협정 세계시 (UTC)
+Sao Paulo	상파울루
+New York, Toronto	뉴욕, 토론토
+Chicago	시카고
+Denver	덴버
+Los Angeles, Vancouver	로스앤젤레스, 밴쿠버
+Alaska	알래스카
+Hawaii	하와이
+Auckland	오클랜드
+Sydney, Melbourne	시드니, 멜버른
+Brisbane	브리즈번
+Your account	내 계정
+This person uses the computer and can change the system.	이 사람이 컴퓨터를 쓰고 시스템을 바꿀 수 있습니다.
+Name (small letters)	이름 (영문 소문자)
+Password (empty: none)	비밀번호 (비우면 없음)
+Password again	비밀번호 다시 입력
+Sign in by itself when the computer starts	시작할 때 자동으로 로그인
+Without a user	사용자 없이
+The two passwords are not the same.	두 비밀번호가 다릅니다.
+a name is needed	이름을 입력하세요
+the name is too long	이름이 너무 깁니다
+use small letters a-z, then also 0-9, - and _	영문 소문자로 시작하고 숫자, -, _ 도 쓸 수 있습니다
+this name is used by the system	시스템이 쓰는 이름입니다
+this name is already used	이미 쓰고 있는 이름입니다
+the name of the computer needs 1 to 63 letters	컴퓨터 이름은 1~63자여야 합니다
+for the computer use a-z, 0-9 and -	영문 소문자, 숫자, - 를 쓰세요
+Ready	확인
+Check it once more. The next button starts.	한 번 더 확인하세요. 다음 버튼을 누르면 시작합니다.
+Files	파일
+Parts	구성
+User	사용자
+Computer	컴퓨터
+/home is kept, everything else is erased	/home은 유지, 나머지는 모두 지움
+Everything on the disk is erased	디스크의 모든 내용을 지움
+The disk is empty	디스크가 비어 있음
+%d of %d, starts with the %s	%d / %d개, 먼저 열리는 것: %s
+command line	명령줄
+desktop	데스크톱
+, no password	, 비밀번호 없음
+, signs in by itself	, 자동 로그인
+none (everything runs as root)	없음 (모두 root로 실행)
+%s, %s, %s keyboard	%s, %s, %s 키보드
+Erase and install	지우고 설치
+Install now	지금 설치
+Installing	설치 중
+Kernel and shell	커널과 셸
+Fonts and Japanese	글꼴과 일본어
+Windows programs	Windows 프로그램
+Debian packages (apt)	Debian 패키지 (apt)
+Checking	확인 중
+Copying	복사 중
+Verifying	검증 중
+%s   %d%%   about %d seconds left	%s   %d%%   약 %d초 남음
+It did not work	실패했습니다
+%s.\nNothing on this disk can start now. Choose Try again, or look at the disk in the shell.	%s.\n지금은 이 디스크로 시작할 수 없습니다. 다시 시도하거나 셸에서 디스크를 확인하세요.
+Lamella is installed	Lamella가 설치되었습니다
+Take out the CD, then restart.	CD를 꺼낸 뒤 다시 시작하세요.
+Password	비밀번호
+Sign in	로그인
+The password is wrong.	비밀번호가 틀렸습니다.
+Permission	권한
+%s may not change the system. An administrator has to sign in and do it.	%s 사용자는 시스템을 바꿀 수 없습니다. 관리자가 로그인해서 해야 합니다.
+Password of %s	%s의 비밀번호
+Add a user	사용자 추가
+Update Lamella	Lamella 업데이트
+Change a user	사용자 변경
+Remove a user	사용자 삭제
+Change what opens at the start	시작할 때 열리는 것 변경
+Change the name or the time zone	이름, 시간대, 언어 변경
+Change how files are saved	저장 방식 변경
+New user	새 사용자
+The files in /home will belong to this user.	/home의 파일은 이 사용자의 것이 됩니다.
+Administrator (may change the system)	관리자 (시스템을 바꿀 수 있음)
+Change password	비밀번호 변경
+Password now	현재 비밀번호
+New password	새 비밀번호
+New password again	새 비밀번호 다시 입력
+Type a new password.	새 비밀번호를 입력하세요.
+The two new passwords are not the same.	두 새 비밀번호가 다릅니다.
+The password now is wrong.	현재 비밀번호가 틀렸습니다.
+Computer name and time	이름, 시간, 언어

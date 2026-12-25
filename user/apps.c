@@ -1,7 +1,7 @@
 // Desktop apps: term (terminal) / files (list of files) / settings
 #include "gui.h"
 #include "upd.h"
-int fps(int c,char**v);   // fps.c
+int fps(int c,char**v); int tasks(void);   // fps.c, tasks.c
 int network(void);   // traffic.c
 #include "../kernel/vt.h"
 // ---- term ----
@@ -20,7 +20,7 @@ static int term(int c,char**v){
     gui_wait(&e,done?-1:pt,-1);
     if(e.type==EV_FD){ static u8 b[8192]; i64 r; int any=0; while(any<65536&&(r=read(pt,b,sizeof b))>0){ any+=r; for(int i=0;i<r;i++) vputc(b[i]); } if(r!=-11&&r<=0){ if(c<2) return 0; done=1; for(const char*s="\r\n[finished - press a key]";*s;s++) vputc(*s); } if(back) back=MIN(back,vt_history()); trender(); }
     if(e.type==EV_SIZE) tlayout(pt); if(e.type==EV_THEME){ pal[0]=T.term; g_fill(&G,0,0,gw,gh,pal[0]); memset(sh,0,shn*2); trender(); gui_damage(0,0,gw,gh); } if(e.type==EV_CLOSE) return 0;
-    if(e.type==EV_WHEEL){ int o=back; back=MAX(0,MIN(vt_history(),back-(int)e.code*3)); if(o!=back) trender(); }
+    if(e.type==EV_WHEEL){ int o=back; back=MAX(0,MIN(vt_history(),back-(int)e.code)); if(o!=back) trender(); }
     if(e.type==EV_KEY){ if(done) return 0; int k=e.code; if((e.mods&M_SHIFT)&&(k==K_PGUP||k==K_PGDN)){ back=MAX(0,MIN(vt_history(),back+(k==K_PGUP?rows-1:1-rows))); trender(); continue; } if(back){ back=0; trender(); }
       const char*s=NULL; switch(k){ case K_UP: s="\033[A"; break; case K_DOWN: s="\033[B"; break; case K_RIGHT: s="\033[C"; break; case K_LEFT: s="\033[D"; break; case K_HOME: s="\033[H"; break; case K_END: s="\033[F"; break; case K_PGUP: s="\033[5~"; break; case K_PGDN: s="\033[6~"; break; case K_DEL: s="\033[3~"; break; case K_INS: s="\033[2~"; break; }
       if(s) write(pt,s,strlen(s)); else if(k<256){ char b[2]={27,k}; if(e.mods&M_ALT) write(pt,b,2); else write(pt,b+1,1); } } } }
@@ -43,14 +43,14 @@ static void sizestr(char*b,i64 n){ if(n<10240) snprintf(b,16,"%d B",(int)n); els
 static char past[16][1024]; static int np;
 static void go(const char*d){ if(!strcmp(d,dir)) return; if(np==16) memmove(past[0],past[1],15*1024),np--; strcpy(past[np++],dir); snprintf(dir,1024,"%s",d); load(); }
 static void name(void){ const char*s=strrchr(dir,'/'); gui_title(s&&s[1]?s+1:"Lamella"); }
-static void day(char*b,i64 t){ i64 z=(t+32400)/86400+719468,era=z/146097,doe=z%146097,yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153; int d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9,k=(t+32400)/60%1440; snprintf(b,20,"%d/%02d/%02d %02d:%02d",(int)(yoe+era*400+(m<=2)),m,d,k/60,k%60); }
+static void day(char*b,i64 t){ i64 z=(t+tz_off(t))/86400+719468,era=z/146097,doe=z%146097,yoe=(doe-doe/1460+doe/36524-doe/146096)/365,doy=doe-(365*yoe+yoe/4-yoe/100),mp=(5*doy+2)/153; int d=doy-(153*mp+2)/5+1,m=mp<10?mp+3:mp-9,k=(t+tz_off(t))/60%1440; snprintf(b,20,"%d/%02d/%02d %02d:%02d",(int)(yoe+era*400+(m<=2)),m,d,k/60,k%60); }
 static const char*kind(struct ent*x){ const char*d=strrchr(x->n,'.'); if(x->dir) return "Folder"; if(d&&!strcasecmp(d,".exe")) return "Windows app"; if(d&&!strcasecmp(d,".txt")) return "Text"; if(d&&!strcasecmp(d,".sh")) return "Script"; return x->mode&0111?"Application":"File"; }
 static int files(int c,char**v){
-  enum { TOP=66, RH=22, FOOT=24, NAV=128, BARH=42 }; static const struct { const char*n,*p; } nav[]={{"Home","/home"},{"Lamella","/"},{"Commands","/bin"},{"Linux","/linux"},{"Windows","/windows"},{"Temporary","/tmp"}};
-  snprintf(dir,1024,"%s",c>1?v[1]:"/home"); if(gui_open("Files",660,400,I_FILES)) return 1; load(); name(); struct uev e={0}; static u64 lt; static int li=-1;
+  enum { TOP=66, RH=22, FOOT=24, NAV=128, BARH=42 }; static char home[256]; snprintf(home,256,"%s",homef("")); if(strlen(home)>1) home[strlen(home)-1]=0; const struct { const char*n,*p; } nav[]={{"Home",home},{"Lamella","/"},{"Commands","/bin"},{"Linux","/linux"},{"Windows","/windows"},{"Temporary","/tmp"}};
+  snprintf(dir,1024,"%s",c>1?v[1]:home); if(gui_open("Files",660,400,I_FILES)) return 1; load(); name(); struct uev e={0}; static u64 lt; static int li=-1;
   for(;;){
     int vis=MAX(1,(gh-TOP-FOOT)/RH),old=sel; char was[1024]; strcpy(was,dir); const char*to=NULL; int lw=gw-NAV;
-    if(e.type==EV_CLOSE) return 0; if(e.type==EV_WHEEL) scroll+=(int)e.code*3;
+    if(e.type==EV_CLOSE) return 0; if(e.type==EV_WHEEL) scroll+=(int)e.code;
     if(e.type==EV_DOWN&&e.code==1&&e.x<NAV&&e.y>=BARH&&e.y<BARH+8+6*28){ int i=(e.y-BARH-8)/28; if(i>=0&&i<6) to=nav[i].p; }
     if(e.type==EV_DOWN&&e.code==1&&e.x>=NAV&&e.y>=TOP&&e.y<gh-FOOT){ int i=(e.y-TOP)/RH+scroll; if(i<en){ sel=i; u64 t=now_ms(); if(li==i&&t-lt<450){ opensel(); li=-1; } else li=i,lt=t; } else sel=-1; }
     if(e.type==EV_KEY){ int k=e.code; if(k==K_UP) sel=MAX(0,sel-1); if(k==K_DOWN) sel=MIN(en-1,sel+1); if(k==K_PGUP) sel=MAX(0,sel-vis); if(k==K_PGDN) sel=MIN(en-1,sel+vis); if(k==K_HOME) sel=0; if(k==K_END) sel=en-1; if(k=='\r') opensel(); if(k==127||k==8||(k==K_UP&&(e.mods&M_ALT))) up(); if(k==0x13f) load(); if(k>32&&k<127) for(int j=1;j<=en;j++){ int i=(sel+j+en)%en; if((E[i].n[0]|32)==(k|32)){ sel=i; break; } } }
@@ -67,4 +67,5 @@ static int files(int c,char**v){
     g_fill(&G,0,gh-FOOT,gw,FOOT,T.panel); g_fill(&G,0,gh-FOOT,gw,1,T.line); char t[160]; if(msg[0]) snprintf(t,160,"%s",msg); else snprintf(t,160,sel>=0?"%d items   1 selected":"%d items",en); g_text(&G,10,gh-20,t,-1,T.dim); present(&e);
     do gui_wait(&e,-1,-1); while(e.type==EV_MOVE||e.type==EV_FOCUS); } }
 int settings(int c,char**v); int updater(void);   // settings.c
-int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(c,v); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); if(!strcmp(n,"fps")) return fps(c,v); eprintf("usage: term | files | settings | network | fps\n"); return 1; }
+int card(const char*n,int c,char**v);
+int main(int c,char**v){ const char*n=strrchr(v[0],'/'); n=n?n+1:v[0]; if(!strcmp(n,"term")) return term(c,v); if(!strcmp(n,"files")) return files(c,v); if(!strcmp(n,"settings")) return settings(c,v); if(!strcmp(n,"updater")) return updater(); if(!strcmp(n,"network")) return network(); if(!strcmp(n,"fps")) return fps(c,v); if(!strcmp(n,"tasks")) return tasks(); int k=card(n,c,v); if(k>=0) return k; eprintf("usage: term | files | settings | network | tasks | fps\n"); return 1; }

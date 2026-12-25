@@ -28,8 +28,8 @@ static int need(const char*g,void*c){
 int plan(struct pk*p){   // Stacks p and the dependencies that are missing. 0=done (otherwise everything is put back)
   struct pk*q=planned(p->f[F_NAME]); if(q){ if(q==p) return 0; snprintf(why,sizeof why,"two versions of %s are needed",p->f[F_NAME]); return 1; } if(depth>300){ snprintf(why,sizeof why,"the dependencies are too deep"); return 1; } int n=np,o=no; depth++; struct ctx c={p};
   if(push(p)||groups(p->f[F_DEP],need,&c)){ drop_to(n,o); depth--; return 1; } depth--; O[no++]=p;
-  static const char*const ex[][2]={{"libtinfo6","ncurses-base"},{"libc6","dash"},{"libc6","libc-bin"}};   // Things that are taken for granted and not written as dependencies
-  for(int i=0;i<3;i++) if(!strcmp(p->f[F_NAME],ex[i][0])&&!inst(ex[i][1])&&!planned(ex[i][1])){ struct dep d={0}; strcpy(d.name,ex[i][1]); struct pk*b=best(&d); if(b) plan(b); } return 0; }
+  static const char*const ex[][2]={{"libtinfo6","ncurses-base"},{"libc6","dash"},{"libc6","libc-bin"},{"libssl3t64","ca-certificates"},{"libgnutls30t64","ca-certificates"},{"chromium","fonts-ipafont-gothic"},{"firefox-esr","fonts-ipafont-gothic"},{"google-chrome-stable","fonts-ipafont-gothic"}};   // Things that are taken for granted and not written as dependencies
+  for(int i=0;i<(int)(sizeof ex/sizeof*ex);i++) if(!strcmp(p->f[F_NAME],ex[i][0])&&!inst(ex[i][1])&&!planned(ex[i][1])){ struct dep d={0}; strcpy(d.name,ex[i][1]); struct pk*b=best(&d); if(b) plan(b); } return 0; }
 static int broken(const char*g,void*c){ return !gmet(g); }
 int settle(void){   // Does a new version cause trouble for something else that is installed. If so, upgrade that too
   for(int again=1,t=0;again&&t<50;t++){ again=0; for(int i=0;i<ni;i++){ struct in*q=&I[i]; if(q->gone||q->up||!q->ok||!groups(q->dep,broken,NULL)) continue; struct dep d={0}; snprintf(d.name,128,"%s",q->name); struct pk*b=best(&d); if(b&&strcmp(b->f[F_VER],q->ver)&&!plan(b)){ again=1; continue; } int by=0; for(int k=0;k<np;k++) for(int j=0;j<ni;j++) by|=I[j].up==P[k]; if(!by) continue; snprintf(why,sizeof why,"this would break %s, which is installed",q->name); return 1; } } return 0; }

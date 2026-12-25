@@ -10,6 +10,7 @@ def sparse(a, b, size=0):
                 if d != z[:len(d)]: g.seek(n); g.write(d)
                 n += len(d)
         if g.tell() < max(n, size): g.seek(max(n, size) - 1); g.write(b"\0")   # truncate would write all the zeros in between
+P1 = r"lamella.{0,20}:.{0,30}# (\x1b\[K)?"
 class VM:
     dec = property(lambda s: s.__dict__.setdefault("_dec", codecs.getincrementaldecoder("utf8")("replace")))   # so that multibyte text is not broken where the received data is split
     def __init__(s, img=None, mem=128, copy=True, extra=(), drive=None, grow=0):
@@ -42,7 +43,18 @@ class VM:
                 if "KERNEL PANIC" in s.out: break
         raise TimeoutError(f"{pat!r} did not arrive. Last output:\n{s.out[-1800:]}")
     pos = 0
-    def boot(s, t=25): r = s.until(r"lamella.{0,20}:.{0,30}# (\x1b\[K)?", t); s.boot_time = time.time() - s.t0; return r
+    def esc(s): s.m.sendall(b"sendkey esc\n")
+    def boot(s, t=25):
+        """Waits for the shell. From the CD the installer would open: Esc asks for the shell instead"""
+        if getattr(s, "cd", None) or any(".iso" in str(a) for a in getattr(getattr(s, "p", None), "args", [])):
+            end = time.time() + t
+            while True:
+                s.esc()
+                try: s.until(P1, .8); break
+                except TimeoutError:
+                    if time.time() > end or "KERNEL PANIC" in s.out: raise
+            time.sleep(.3); s.send("\x15\n"); r = s.until(P1, 5); s.boot_time = time.time() - s.t0; return r
+        r = s.until(r"lamella.{0,20}:.{0,30}# (\x1b\[K)?", t); s.boot_time = time.time() - s.t0; return r
     def send(s, x): s.s.sendall(x.encode() if isinstance(x, str) else x)
     def run(s, cmd, t=15):
         s.n = getattr(s, "n", 0) + 1; s.send(f"{cmd}\necho @@{s.n}''=$?@@\n"); r = s.until(rf"@@{s.n}=(\d+)@@", t); s.until(r"# (\x1b\[K)?", 5)

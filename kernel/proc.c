@@ -55,10 +55,10 @@ static void send_proc(struct task*l,int s){ // To a thread of the group that can
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE){ send_sig(t,s); return; }
 }
 int kill_group(int pg_,int s){ int n=0; for(struct task*t=tasks;t;t=t->next) if(t->leader==t&&t->pgid==pg_&&t->state!=ZOMBIE){ if(s) send_proc(t,s); n++; } return n?0:-ESRCH; }
+int can_signal(struct task*t){ struct task*c=current; return !c->euid||c->euid==t->suid||c->euid==t->uid||c->uid==t->suid||c->uid==t->uid; }
 i64 do_kill(int pid,int s){
-  if(s<0||s>64) return -EINVAL; if(pid<-1) return kill_group(-pid,s); if(pid==0) return kill_group(current->pgid,s);
-  if(pid==-1){ for(struct task*t=tasks;t;t=t->next) if(t->leader==t&&t->pid>1&&t->tgid!=current->tgid) send_proc(t,s); return 0; }
-  struct task*t=find_task(pid); if(!t) return -ESRCH; if(s) send_proc(t,s); return 0;
+  if(s<0||s>64) return -EINVAL; if(pid<=0){ int g=pid<-1?-pid:current->pgid,n=0,k=0; for(struct task*t=tasks;t;t=t->next) if(t->leader==t&&t->state!=ZOMBIE&&(pid==-1?t->pid>1&&t->tgid!=current->tgid:t->pgid==g)){ n++; if(!can_signal(t)) continue; k++; if(s) send_proc(t,s); } return k||pid==-1?0:n?-EPERM:-ESRCH; }
+  struct task*t=find_task(pid); if(!t) return -ESRCH; if(!can_signal(t)) return -EPERM; if(s) send_proc(t,s); return 0;
 }
 void force_sig(int s){ current->blocked&=~SIGBIT(s); if(current->sig->a[s].handler==1) current->sig->a[s].handler=0; current->pending|=SIGBIT(s); if(current==init_task&&!current->sig->a[s].handler) panic("init received signal %d",s); }
 static u64 fault_addr; void set_fault_addr(u64 a){ fault_addr=a; }
@@ -109,7 +109,7 @@ void sig_deliver(struct regs*r,int sc){
 }
 
 // ---- Exit and wait ----
-static void files_put(struct files*f){ if(--f->refs) return; for(int i=0;i<NFD;i++) if(f->fd[i]){ struct file*x=f->fd[i]; f->fd[i]=NULL; file_put(x); } iput(f->cwd); kfree(f); }
+static void files_put(struct files*f){ if(--f->refs) return; for(int i=0;i<f->n;i++) if(f->fd[i]){ struct file*x=f->fd[i]; f->fd[i]=NULL; file_put(x); } iput(f->cwd); kfree(f->fd); kfree(f); }
 i64 do_futex(u64 u,int op,u32 v,u64 ts,u32 v3); 
 static void vfork_done(struct task*t){ if(t->vforked){ t->vforked=0; wakeup(&t->vforked); } }
 void do_exit(int code){
@@ -153,7 +153,7 @@ i64 do_clone(struct regs*r,u64 fl,u64 stack,u64 ptid,u64 ctid,u64 tls){
   __asm__ volatile("fxsave (%0)"::"r"(FPU(p)):"memory"); *t=*p; memcpy(FPU(t),FPU(p),512);
   t->next=NULL; t->kstack=(u64)P2V(k); t->pid=next_pid++; t->pending=0; t->chan=NULL; t->alarm=0; t->utime=t->stime=t->cutime=0; t->start=ticks; t->killed=0; t->in_group_exit=0; t->clear_tid=0; t->has_saved=0; t->vforked=0; t->stopsig=0; t->state=RUN;
   if(fl&0x100){ t->mm=p->mm; t->mm->refs++; } else { t->mm=mm_fork(p->mm); if(!t->mm){ free_pages(k); kfree(t); return -ENOMEM; } }
-  if(fl&0x400){ t->files->refs++; } else { struct files*f=kmalloc(sizeof*f); if(!f){ mm_put(t->mm); free_pages(k); kfree(t); return -ENOMEM; } *f=*p->files; f->refs=1; for(int i=0;i<NFD;i++) if(f->fd[i]) f->fd[i]->refs++; iget(f->cwd); t->files=f; }
+  if(fl&0x400){ t->files->refs++; } else { struct files*f=files_new(p->files); if(!f){ mm_put(t->mm); free_pages(k); kfree(t); return -ENOMEM; } t->files=f; }
   if(fl&0x800) t->sig->refs++; else { struct sighand*s=kmalloc(sizeof*s); if(!s) panic("clone: out of memory"); *s=*p->sig; s->refs=1; t->sig=s; }
   if(fl&0x10000){ t->tgid=p->tgid; t->leader=p->leader; t->leader->live++; t->live=0; } else { t->tgid=t->pid; t->leader=t; t->parent=p->leader; t->live=1; }
   if(!(fl&0x100)||(fl&0x4000)){} else t->alt_size=0;
@@ -197,7 +197,7 @@ again:
   if((e=namei(current->files->cwd,path,1,&i))) goto fail;
   memset(&h,0,sizeof h); if(i->type==T_REG) inode_read(i,&h,0,sizeof h);
   int mz=h.id[0]=='M'&&h.id[1]=='Z';        // Windows has no execute bit, so MZ files are not checked
-  if(i->type!=T_REG||(!mz&&!(i->mode&0111))){ e=-EACCES; goto fail; }
+  if(i->type!=T_REG||perm(i,mz?4:1)){ e=-EACCES; goto fail; }
   if(h.id[0]=='#'&&h.id[1]=='!'){
     char l[256]={0},*p=l+2,*x,*arg=NULL; if(++depth>4){ e=-ELOOP; goto fail; } inode_read(i,l,0,255); while(*p==' ') p++; x=p; while(*p&&*p!='\n'&&*p!=' ') p++;
     if(*p==' '){ *p++=0; while(*p==' ') p++; if(*p&&*p!='\n') arg=p; while(*p&&*p!='\n') p++; } *p=0;
@@ -215,15 +215,18 @@ again:
   for(struct task*t=tasks;t;t=t->next) if(t!=current&&t->tgid==current->tgid&&t->state!=ZOMBIE){ t->killed=1; t->state=RUN; t->chan=NULL; }
   while(current->leader==current&&current->live>1){ current->state=RUN; sched_fair(); }
   struct mm*old=current->mm; current->mm=m; mm_switch(m); if(old) mm_put(old); m=NULL; vfork_done(current); current->clear_tid=0;
+  if(current->files->refs>1){ struct files*n=files_new(current->files); if(!n) do_exit_group(SIGKILL); files_put(current->files); current->files=n; }   // A setuid program must not share its open files with whoever started it
+  if(!current->nnp&&(i->mode&04000)) current->euid=i->uid; if(!current->nnp&&(i->mode&02010)==02010) current->egid=i->gid; current->suid=current->fsuid=current->euid; current->sgid=current->fsgid=current->egid;   // setuid programs. 23 (AT_SECURE) tells the loader to distrust the environment
   u64 sp=top-a.n; sp&=~15ULL; u64 str=sp; e=copy_to_user(str,a.b,a.n); u64 rn[2]={rdtsc()*0x9E3779B97F4A7C15ULL,rdtsc()^0x5DEECE66DULL}; sp-=16; u64 rp=sp; e|=copy_to_user(rp,rn,16); sp-=512; e|=copy_to_user(sp,path,strlen(path)+1); u64 fn=sp; sp-=16; u64 plat=sp; e|=copy_to_user(plat,"x86_64",7);
-  u64 av[]={3,phva,4,56,5,h.phnum,6,4096,7,ibase,8,0,9,entry,11,0,12,0,13,0,14,0,16,0x078bfbff,17,100,23,0,25,rp,31,fn,15,plat,0,0};
+  u64 av[]={3,phva,4,56,5,h.phnum,6,4096,7,ibase,8,0,9,entry,11,current->uid,12,current->euid,13,current->gid,14,current->egid,16,0x078bfbff,17,100,23,current->uid!=current->euid||current->gid!=current->egid,25,rp,31,fn,15,plat,0,0};
   int words=1+a.argc+1+a.envc+1+sizeof av/8; sp-=words*8; sp&=~15ULL; u64 w=sp,v=a.argc; e|=copy_to_user(w,&v,8); w+=8; char*s=a.b;
   for(int k=0;k<a.argc+a.envc;k++){ if(k==a.argc){ v=0; e|=copy_to_user(w,&v,8); w+=8; } v=str+(s-a.b); e|=copy_to_user(w,&v,8); w+=8; s+=strlen(s)+1; }
   if(!a.envc){ v=0; e|=copy_to_user(w,&v,8); w+=8; } v=0; e|=copy_to_user(w,&v,8); w+=8; e|=copy_to_user(w,av,sizeof av);
   if(e) do_exit_group(SIGSEGV);
-  strcpy(current->exe,path); char*bn=path; for(char*c=path;*c;c++) if(*c=='/') bn=c+1; if(!strcmp(bn,"winrun")&&a.argc>1){ char*c=a.b+strlen(a.b)+1; bn=c; for(;*c;c++) if(*c=='/') bn=c+1; } ksnprintf(current->name,16,"%s",bn);
+  if(!strcmp(path,"/proc/self/exe")) strcpy(path,current->exe); else if(*path=='/') strcpy(current->exe,path);
+  else { char t[512]; int n=inode_path(current->files->cwd,t,256); if(n<=0) n=1; char*q=path; while(q[0]=='.'&&q[1]=='/') q+=2; if(n>2) t[n-1]='/',t[n]=0; ksnprintf(current->exe,sizeof current->exe,"%s%s",t,q); } char*bn=path; for(char*c=path;*c;c++) if(*c=='/') bn=c+1; if(!strcmp(bn,"winrun")&&a.argc>1){ char*c=a.b+strlen(a.b)+1; bn=c; for(;*c;c++) if(*c=='/') bn=c+1; } ksnprintf(current->name,16,"%s",bn);
   int al=0; s=a.b; for(int k=0;k<a.argc;k++) al+=strlen(a.b+al)+1; current->cmdlen=MIN(al,255); memcpy(current->cmd,a.b,current->cmdlen); current->cmd[255]=0;
-  for(int k=0;k<NFD;k++) if(current->files->fd[k]&&current->files->cloexec[k]){ struct file*f=current->files->fd[k]; current->files->fd[k]=NULL; current->files->cloexec[k]=0; file_put(f); }
+  for(int k=0;k<current->files->n;k++) if(current->files->fd[k]&&current->files->cloexec[k]){ struct file*f=current->files->fd[k]; current->files->fd[k]=NULL; current->files->cloexec[k]=0; file_put(f); }
   if(current->sig->refs>1){ struct sighand*n=kmalloc(sizeof*n); *n=*current->sig; n->refs=1; current->sig->refs--; current->sig=n; }
   for(int k=1;k<65;k++) if(current->sig->a[k].handler!=1) memset(&current->sig->a[k],0,sizeof(struct sigact)); current->alt_size=0; current->fs=current->gs=0; wrmsr(MSR_FS,0); wrmsr(MSR_GS,0);
   __asm__ volatile("fninit"); u32 mx=0x1f80; __asm__ volatile("ldmxcsr %0"::"m"(mx)); __asm__ volatile("fxsave (%0)"::"r"(FPU(current)):"memory"); memset((u8*)FPU(current)+32,0,384); __asm__ volatile("fxrstor (%0)"::"r"(FPU(current)));
@@ -232,7 +235,7 @@ fail: kfree(a.b); iput(i); iput(li); mm_put(m); return e;
 }
 void start_init(void){
   struct task*t=kmalloc(sizeof*t); u64 k=alloc_pages(KSTK); t->kstack=(u64)P2V(k); t->pid=t->tgid=t->pgid=t->sid=next_pid++; t->leader=t; t->live=1; t->state=RUN; t->start=ticks; init_task=t; tasks=t;
-  t->files=kmalloc(sizeof*t->files); t->files->refs=1; t->files->cwd=iget(root); t->files->umask=022; t->sig=kmalloc(sizeof*t->sig); t->sig->refs=1; current=t; percpu[0]=t->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
+  t->files=files_new(NULL); t->sig=kmalloc(sizeof*t->sig); t->sig->refs=1; current=t; percpu[0]=t->kstack+(PGSZ<<KSTK); set_kstack(percpu[0]);
   for(int i=0;i<3;i++) if(sys_open(root,"/dev/console",2,0)!=i) panic("no console");
   struct regs*r=(void*)(percpu[0]-sizeof*r); int e=do_execve(r,"/bin/init",0,0); if(e) panic("cannot start /bin/init: error %d",-e);
   u64*sp=(u64*)r; *--sp=(u64)ret_from_fork; sp-=8; static u64 junk; __asm__ volatile("cli"); boot_irq=0; outb(0x21,0xe8); switch_stack(&junk,(u64)sp);

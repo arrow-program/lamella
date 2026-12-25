@@ -1,5 +1,6 @@
 // Finds an update file and installs it to the slot that is not running
 #pragma once
+const char*lang_get(unsigned char**records,unsigned long long*len);
 #include "ulib.h"
 struct sha { u32 h[8]; u64 n; u8 b[64]; }; void sha_init(struct sha*); void sha_add(struct sha*,const void*,u64); void sha_end(struct sha*,u8 out[32]); double root(double x,int n);
 struct uhdr { char magic[8]; u32 build,proto,ksecs,isecs,ibytes,sum; u8 sha[32]; char ver[16],note[256]; u8 sig[64]; u32 skip,fs,splash,test; u8 pad[96]; };   // Same as kernel/k.h

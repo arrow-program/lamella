@@ -24,6 +24,7 @@ class Box(VM):
     def state(s):   # asking may fail while the power is going off
         m = re.search(r'VMState="(\w+)"', vb("showvminfo", s.name, "--machinereadable", ok=False)); return m[1] if m else "changing"
     def shot(s, path): vb("controlvm", s.name, "screenshotpng", path)
+    def esc(s): vb("controlvm", s.name, "keyboardputscancode", "01", "81", ok=False)
     def keys(s, codes): vb("controlvm", s.name, "keyboardputscancode", *codes)
     def close(s):
         if s.s: s.s.close()

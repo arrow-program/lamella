@@ -2,8 +2,13 @@
 #include "k.h"
 struct inode *root; static u64 inum=1; static int building=1;   // building: while the contents of the system are being listed
 struct inode *inode_new(int type,u32 mode){
-  struct inode*i=kmalloc(sizeof*i); if(!i) return NULL; i->type=type; i->mode=mode|type<<12; i->refs=1; i->num=++inum; i->mtime=wall_ns(); i->seq=2; return i;
+  struct inode*i=kmalloc(sizeof*i); if(!i) return NULL; i->type=type; i->mode=mode|type<<12; i->refs=1; i->num=++inum; i->mtime=wall_ns(); i->seq=2; if(current) i->uid=current->fsuid,i->gid=current->fsgid; return i;
 }
+// ---- Permissions. The user 0 (root) may do everything ----
+int in_group(u32 g){ if(current->fsgid==g) return 1; for(int k=0;k<current->ngrp;k++) if(current->grp[k]==g) return 1; return 0; }
+int owns(struct inode*i){ return !current||!current->fsuid||current->fsuid==i->uid; }
+int perm(struct inode*i,int m){ if(!current||!current->fsuid) return (m&1)&&i->type==T_REG&&!(i->mode&0111)?-EACCES:0; u32 b=current->fsuid==i->uid?i->mode>>6:in_group(i->gid)?i->mode>>3:i->mode; return (b&m)==(u32)m?0:-EACCES; }
+int can_del(struct inode*d,struct inode*i){ int e=perm(d,3); return e?e:(d->mode&01000)&&!owns(d)&&!owns(i)?-EPERM:0; }   // In a folder with the sticky bit (/tmp), only things of your own
 struct inode *iget(struct inode*i){ if(i) i->refs++; return i; }
 void iput(struct inode*i){
   if(!i||--i->refs) return;
@@ -27,7 +32,7 @@ int dir_del(struct inode*d,const char*n){
 // ---- /proc: contents are made when opened. proc=1 is /proc itself, 2 is /proc/PID, 10 and up are files ----
 static const struct { const char*n; int k; } pr[]={{"meminfo",10},{"uptime",11},{"version",12},{"mounts",13},{"cpuinfo",14},{"loadavg",15},{"stat",16},{"filesystems",17},{"missing",18},{NULL,0}},
   pp[]={{"stat",20},{"status",21},{"cmdline",22},{"maps",23},{"comm",24},{"statm",25},{NULL,0}}, pd[]={{"task",4},{"fd",5},{NULL,0}};   // pd: folders inside /proc/PID
-static struct inode *pnode(int type,int proc,int pid){ struct inode*i=inode_new(type,type==T_DIR?0555:type==T_LNK?0777:0444); if(i){ i->proc=proc; i->pid=pid; i->nlink=1; i->num=0x10000000ULL+pid*256+proc; } return i; }
+static struct inode *pnode(int type,int proc,int pid){ struct inode*i=inode_new(type,type==T_DIR?0555:type==T_LNK?0777:0444); if(i){ struct task*t=pid?find_task(pid):NULL; i->uid=t?t->euid:0; i->gid=t?t->egid:0; if(proc==5) i->mode=0500|T_DIR<<12; if(proc==23) i->mode=0400|T_REG<<12; i->proc=proc; i->pid=pid; i->nlink=1; i->num=0x10000000ULL+pid*256+proc; } return i; }
 static void file_name(struct file*f,char*b,int max){ if(f->ino&&f->ino->type==T_DIR&&inode_path(f->ino,b,max)>0) return; if(f->ino&&f->ino->dev==DEV_PTS) ksnprintf(b,max,"/dev/pts/%d",f->ino->pid); else if(f->ino&&(f->ino->dev==DEV_CONS||f->ino->dev==DEV_TTY)) ksnprintf(b,max,"/dev/%s",f->ino->dev==DEV_CONS?"console":"tty"); else ksnprintf(b,max,"%s:[%lu]",f->pipe?"pipe":f->ux||f->sk?"socket":"file",f->ino?f->ino->num:0); }
 static struct inode *proc_find(struct inode*d,const char*n){
   if(d->proc==1){
@@ -35,7 +40,7 @@ static struct inode *proc_find(struct inode*d,const char*n){
     if(*n>='0'&&*n<='9'){ int p=0; for(;*n;n++){ if(*n<'0'||*n>'9') return NULL; p=p*10+*n-'0'; } struct task*t=find_task(p); if(!t||t->leader!=t) return NULL; struct inode*i=pnode(T_DIR,2,p); if(i) i->parent=d; return i; }
     for(int k=0;pr[k].n;k++) if(!strcmp(pr[k].n,n)) return pnode(T_REG,pr[k].k,0);
   } else if(d->proc==4||d->proc==5){ int p=0; if(!*n) return NULL; for(;*n;n++){ if(*n<'0'||*n>'9'||p>9999999) return NULL; p=p*10+*n-'0'; } struct task*t=find_task(d->pid),*q; struct inode*i=NULL;
-    if(d->proc==4){ if(t&&(q=find_task(p))&&q->tgid==t->tgid&&(i=pnode(T_DIR,2,p))) i->parent=d; } else if(t&&t->files&&p<NFD&&t->files->fd[p]&&(i=pnode(T_LNK,3,0))){ i->link=kmalloc(256); if(!i->link){ iput(i); return NULL; } file_name(t->files->fd[p],i->link,256); i->size=strlen(i->link); } return i;
+    if(d->proc==4){ if(t&&(q=find_task(p))&&q->tgid==t->tgid&&(i=pnode(T_DIR,2,p))) i->parent=d; } else if(t&&t->files&&p<t->files->n&&t->files->fd[p]&&(i=pnode(T_LNK,3,0))){ i->link=kmalloc(256); if(!i->link){ iput(i); return NULL; } file_name(t->files->fd[p],i->link,256); i->size=strlen(i->link); } return i;
   } else {
     for(int k=0;pd[k].n;k++) if(!strcmp(pd[k].n,n)){ struct inode*i=pnode(T_DIR,pd[k].k,d->pid); if(i) i->parent=d->parent; return i; }
     if(!strcmp(n,"cwd")||!strcmp(n,"root")){ struct task*t=find_task(d->pid); struct inode*i=pnode(T_LNK,3,0); if(i){ i->link=kmalloc(4096); strcpy(i->link,"/"); if(*n=='c'&&t&&t->files&&inode_path(t->files->cwd,i->link,4096)<0) strcpy(i->link,"/"); } return i; }
@@ -44,6 +49,12 @@ static struct inode *proc_find(struct inode*d,const char*n){
   }
   return NULL;
 }
+static void cpuid(u32 l,u32*r){ __asm__("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2]),"=d"(r[3]):"a"(l),"c"(0)); }
+static int cpuinfo(char*b,int max){   // What this CPU really has. Start scripts and programs look for names in "flags"
+  static const struct { u8 w,bit,avx; const char*n; } f[]={{0,0,0,"fpu"},{0,4,0,"tsc"},{0,5,0,"msr"},{0,6,0,"pae"},{0,8,0,"cx8"},{0,9,0,"apic"},{0,11,0,"sep"},{0,13,0,"pge"},{0,15,0,"cmov"},{0,16,0,"pat"},{0,19,0,"clflush"},{0,23,0,"mmx"},{0,24,0,"fxsr"},{0,25,0,"sse"},{0,26,0,"sse2"},{3,11,0,"syscall"},{3,20,0,"nx"},{3,29,0,"lm"},{1,0,0,"pni"},{1,1,0,"pclmulqdq"},{1,9,0,"ssse3"},{1,12,1,"fma"},{1,13,0,"cx16"},{1,19,0,"sse4_1"},{1,20,0,"sse4_2"},{1,22,0,"movbe"},{1,23,0,"popcnt"},{1,25,0,"aes"},{1,26,1,"xsave"},{1,28,1,"avx"},{1,29,1,"f16c"},{1,30,0,"rdrand"},{4,0,0,"lahf_lm"},{4,5,0,"abm"},{2,3,0,"bmi1"},{2,5,1,"avx2"},{2,8,0,"bmi2"},{2,9,0,"erms"},{2,18,0,"rdseed"},{2,19,0,"adx"},{2,29,0,"sha_ni"}};
+  u32 a[4],v[4],x[4],s[4]={0},e[4],w[5]; char ven[13]={0},name[49]={0}; cpuid(0,v); memcpy(ven,&v[1],4); memcpy(ven+4,&v[3],4); memcpy(ven+8,&v[2],4); cpuid(1,a); if(v[0]>=7) cpuid(7,s); cpuid(0x80000000,x); cpuid(0x80000001,e); if(x[0]>=0x80000004) for(int i=0;i<3;i++) cpuid(0x80000002+i,x),memcpy(name+i*16,x,16); w[0]=a[3]; w[1]=a[2]; w[2]=s[1]; w[3]=e[3]; w[4]=e[2];
+  int fam=a[0]>>8&15,mod=a[0]>>4&15; if(fam==6||fam==15) mod|=a[0]>>12&0xf0; if(fam==15) fam+=a[0]>>20&255; char*nm=name; while(*nm==' ') nm++; int n=ksnprintf(b,max,"processor\t: 0\nvendor_id\t: %s\ncpu family\t: %d\nmodel\t\t: %d\nmodel name\t: %s\nstepping\t: %d\nphysical id\t: 0\nsiblings\t: 1\ncore id\t\t: 0\ncpu cores\t: 1\nflags\t\t:",ven,fam,mod,*nm?nm:"x86-64 CPU",a[0]&15);
+  for(int i=0;i<(int)(sizeof f/sizeof*f);i++) if((w[f[i].w]>>f[i].bit&1)&&(!f[i].avx||(a[2]>>27&1))) n+=ksnprintf(b+n,max-n," %s",f[i].n); return n+ksnprintf(b+n,max-n,"\n\n"); }
 static int proc_text(struct inode*i,char*b,int max){
   struct task*t=i->pid?find_task(i->pid):NULL; if(i->proc>=20&&!t) return -ESRCH;
   static const char st[]="RSTZ"; u64 up=now_ns(); int n=0;
@@ -53,13 +64,13 @@ static int proc_text(struct inode*i,char*b,int max){
   case 11: return ksnprintf(b,max,"%lu.%02lu 0.00\n",up/1000000000,up/10000000%100);
   case 12: return ksnprintf(b,max,"Lamella version %s (Linux ABI 6.1.0 compatible)\n",VERSION);
   case 13: return ksnprintf(b,max,"lamfs / lamfs rw 0 0\nproc /proc proc rw 0 0\ndevfs /dev devfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n");
-  case 14: return ksnprintf(b,max,"processor\t: 0\nvendor_id\t: x86\nmodel name\t: x86-64 CPU\n\n");
+  case 14: return cpuinfo(b,max);
   case 15: return ksnprintf(b,max,"0.00 0.00 0.00 1/1 1\n");
   case 16: { u64 u=0,s=0; for(struct task*q=tasks;q;q=q->next) u+=q->utime,s+=q->stime; return ksnprintf(b,max,"cpu  %lu 0 %lu %lu 0 0 0 0 0 0\ncpu0 %lu 0 %lu %lu 0 0 0 0 0 0\nbtime %lu\n",u,s,ticks-u-s,u,s,ticks-u-s,(wall_ns()-up)/1000000000); }
   case 18: for(int k=0;k<512;k++) if(sys_missing[k>>3]>>(k&7)&1) n+=ksnprintf(b+n,max-n,"%d\n",k); return n;
   case 17: return ksnprintf(b,max,"\tlamfs\nnodev\tproc\nnodev\ttmpfs\n");
   case 20: return ksnprintf(b,max,"%d (%s) %c %d %d %d 1025 0 0 0 0 0 0 %lu %lu 0 0 20 0 %d 0 %lu %lu %lu 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",t->pid,t->name,state,t->parent?t->parent->pid:0,t->pgid,t->sid,t->utime,t->stime,t->live,t->start,vs,rss);
-  case 21: return ksnprintf(b,max,"Name:\t%s\nState:\t%c\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nUid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nVmSize:\t%lu kB\nVmRSS:\t%lu kB\nThreads:\t%d\n",t->name,state,t->tgid,t->pid,t->parent?t->parent->pid:0,vs/1024,rss*4,t->live);
+  case 21: return ksnprintf(b,max,"Name:\t%s\nState:\t%c\nTgid:\t%d\nPid:\t%d\nPPid:\t%d\nUid:\t%d\t%d\t%d\t%d\nGid:\t%d\t%d\t%d\t%d\nVmSize:\t%lu kB\nVmRSS:\t%lu kB\nThreads:\t%d\n",t->name,state,t->tgid,t->pid,t->parent?t->parent->pid:0,t->uid,t->euid,t->suid,t->fsuid,t->gid,t->egid,t->sgid,t->fsgid,vs/1024,rss*4,t->live);
   case 22: n=MIN(t->cmdlen,max); memcpy(b,t->cmd,n); return n;
   case 23: if(t->mm) for(struct vma*v=t->mm->vmas;v&&n<max-100;v=v->next) n+=ksnprintf(b+n,max-n,"%012lx-%012lx %c%c%c%c %08lx 00:00 0\n",v->start,v->end,v->prot&1?'r':'-',v->prot&2?'w':'-',v->prot&4?'x':'-',v->flags&1?'s':'p',v->off); return n;
   case 24: return ksnprintf(b,max,"%s\n",t->name);
@@ -85,13 +96,14 @@ static int walk_path(struct inode*base,const char*path,int follow,struct inode**
     if(!*p){ if(par){ r=-EEXIST; goto err; } break; }
     char name[256]; int n=0; while(*p&&*p!='/'){ if(n>=255){ r=-ENAMETOOLONG; goto err; } name[n++]=*p++; } name[n]=0;
     int slash=*p=='/'; char*q=p; while(*q=='/') q++; int final=!*q;
-    if(cur->type!=T_DIR){ r=-ENOTDIR; goto err; }
+    if(cur->type!=T_DIR){ r=-ENOTDIR; goto err; } if((r=perm(cur,1))) goto err;
     if(par&&final){ if(!strcmp(name,".")||!strcmp(name,"..")){ r=-EINVAL; goto err; } strcpy(last,name); *par=cur; kfree(buf); return 0; }
     struct inode*nx;
     if(!strcmp(name,".")) continue;
     if(!strcmp(name,"..")) nx=iget(cur->parent?cur->parent:cur); else if(!(nx=dir_find(cur,name))) nx=usr_bin(cur,name);
     if(!nx){ r=-ENOENT; goto err; }
     if(nx->type==T_LNK&&(!final||follow||slash)){
+      if((cur->mode&01002)==01002&&current&&nx->uid!=current->fsuid&&nx->uid!=cur->uid){ iput(nx); r=-EACCES; goto err; }   // In /tmp, links made by someone else are not followed
       if(++links>20){ iput(nx); r=-ELOOP; goto err; }
       int l=strlen(nx->link),m=strlen(p); if(l+m+2>4096){ iput(nx); r=-ENAMETOOLONG; goto err; }
       memmove(buf+l,p,m+1); memcpy(buf,nx->link,l); p=buf; iput(nx);
@@ -123,7 +135,10 @@ void file_put(struct file*f){
   if(f->tty){ if(f->ino->dev==DEV_PTMX) ptmx_close(f->tty); else pts_close(f->tty); } if(f->ino&&f->ino->dev==DEV_INPUT&&f->wr) in_stop();
   if(f->sk) sock_close(f->sk); if(f->ux) ux_close(f->ux); iput(f->ino); if(f->text) kfree(f->text); kfree(f);
 }
-int fd_alloc(struct file*f,int cloexec){ struct files*fs=current->files; for(int i=0;i<NFD;i++) if(!fs->fd[i]){ fs->fd[i]=f; fs->cloexec[i]=cloexec; return i; } return -EMFILE; }
+int fd_room(struct files*fs,u32 n){   // Makes the table large enough for n files
+  if(n<=(u32)fs->n) return 0; if(n>NFD) return -EMFILE; int k=MAX(fs->n,64); while((u32)k<n) k*=2; struct file**a=kmalloc(k*9ULL); if(!a) return -ENOMEM; memset(a,0,k*9ULL); if(fs->n){ memcpy(a,fs->fd,fs->n*8); memcpy((u8*)(a+k),fs->cloexec,fs->n); kfree(fs->fd); } fs->fd=a; fs->cloexec=(u8*)(a+k); fs->n=k; return 0; }
+struct files*files_new(const struct files*o){ struct files*f=kmalloc(sizeof*f); if(!f) return NULL; memset(f,0,sizeof*f); f->refs=1; f->umask=o?o->umask:022; if(fd_room(f,o?o->n:64)){ kfree(f); return NULL; } if(o){ memcpy(f->fd,o->fd,o->n*8); memcpy(f->cloexec,o->cloexec,o->n); for(int i=0;i<o->n;i++) if(f->fd[i]) f->fd[i]->refs++; } f->cwd=iget(o?o->cwd:root); return f; }
+int fd_alloc(struct file*f,int cloexec){ struct files*fs=current->files; int i=0; while(i<fs->n&&fs->fd[i]) i++; if(i==fs->n){ int e=fd_room(fs,i+1); if(e) return e; } fs->fd[i]=f; fs->cloexec[i]=cloexec; return i; }
 enum { O_CREAT=0100, O_EXCL=0200, O_TRUNC=01000, O_APPEND=02000, O_NONBLOCK=04000, O_DIRECTORY=0200000, O_NOFOLLOW=0400000, O_CLOEXEC=02000000 };
 i64 sys_socket(int fam,int type,int proto){
   if(fam==1) return ux_socket(type,0); if(fam!=2) return -EAFNOSUPPORT; int e=0; struct sock*s=sock_new(type&15,proto,&e); if(!s) return e; struct file*f=file_new(); struct inode*i=inode_new(T_SOCK,0777); if(!f||!i){ sock_close(s); if(f) kfree(f); iput(i); return -ENOMEM; }
@@ -138,21 +153,25 @@ static int fifo_open(struct file*f){
   return 0; }
 static int fd_path(const char*p){   // The number that /dev/fd/3 or /dev/stdin points to. -1 if it is something else
   static const char*const h[]={"/dev/fd/","/proc/self/fd/","/dev/stdin","/dev/stdout","/dev/stderr"}; for(int k=0;k<5;k++){ int l=strlen(h[k]); if(strncmp(p,h[k],l)) continue; p+=l; if(k>1) return *p?-1:k-2; int v=0; if(!*p) return -1; for(;*p>='0'&&*p<='9'&&v<NFD;p++) v=v*10+*p-'0'; return *p||v>=NFD?-1:v; } return -1; }
-int fd_link(const char*p,char*b,int max){ int n=fd_path(p); struct file*f=n<0?NULL:current->files->fd[n]; if(!f||*p!='/'||p[1]!='p') return n<0?-EINVAL:-ENOENT; file_name(f,b,max); return strlen(b); }
+int fd_link(const char*p,char*b,int max){ int n=fd_path(p); struct file*f=n<0||n>=current->files->n?NULL:current->files->fd[n]; if(!f||*p!='/'||p[1]!='p') return n<0?-EINVAL:-ENOENT; file_name(f,b,max); return strlen(b); }
 i64 sys_open(struct inode*base,const char*path,int fl,u32 mode){
-  int dn=fd_path(path); if(dn>=0){ struct file*o=current->files->fd[dn]; if(!o) return -ENOENT; o->refs++; int fd=fd_alloc(o,!!(fl&O_CLOEXEC)); if(fd<0) file_put(o); return fd; }
+  int dn=fd_path(path); if(dn>=0){ struct file*o=dn<current->files->n?current->files->fd[dn]:NULL; if(!o) return -ENOENT;
+    if(o->ino&&o->ino->type==T_REG&&!o->ino->proc&&!o->text){ int pe=perm(o->ino,(fl&3)==0?4:(fl&3)==1?2:6); if(pe) return pe; if((fl&O_TRUNC)&&(fl&3)){ int e=inode_trunc(o->ino,0); if(e) return e; } struct file*f=file_new(); if(!f) return -ENOMEM; f->ino=iget(o->ino); f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC); int fd=fd_alloc(f,!!(fl&O_CLOEXEC)); if(fd<0) file_put(f); return fd; }   // A file is opened anew: its own position, and only as asked for (reading, writing)
+    o->refs++; int fd=fd_alloc(o,!!(fl&O_CLOEXEC)); if(fd<0) file_put(o); return fd; }
   struct inode*i=NULL; int r=namei(base,path,!(fl&O_NOFOLLOW)&&(fl&(O_CREAT|O_EXCL))!=(O_CREAT|O_EXCL),&i);
   if(!r&&(fl&O_CREAT)&&(fl&O_EXCL)){ iput(i); return -EEXIST; }
   if(r==-ENOENT&&(fl&O_CREAT)){
     struct inode*d; char last[256]; r=nameip(base,path,&d,last); if(r) return r;
-    if(d->proc){ iput(d); return -EACCES; }
-    i=inode_new(T_REG,mode&07777&~current->files->umask); r=i?dir_add(d,last,i):-ENOMEM; iput(d); if(r){ iput(i); return r; }
+    if(d->proc||perm(d,3)){ iput(d); return -EACCES; }
+    i=inode_new(T_REG,mode&07777&~current->files->umask); if(i&&(d->mode&02000)) i->gid=d->gid; r=i?dir_add(d,last,i):-ENOMEM; iput(d); if(r){ iput(i); return r; }
   } else if(r) return r;
+  else if(i->type!=T_LNK&&(r=perm(i,(fl&3)==0?4:(fl&3)==1?2:6))){ iput(i); return r; }
   else if((fl&O_TRUNC)&&i->type==T_REG&&!i->proc&&(fl&3)&&(r=inode_trunc(i,0))){ iput(i); return r; }
   if(i->type==T_LNK){ iput(i); return -ELOOP; } if(i->type==T_SOCK){ iput(i); return -ENXIO; }
   if((fl&O_DIRECTORY)&&i->type!=T_DIR){ iput(i); return -ENOTDIR; }
   if(i->type==T_DIR&&(fl&3)){ iput(i); return -EISDIR; }
   if(i->proc>=10&&(fl&3)){ iput(i); return -EACCES; }
+  if((fl&3)&&i->type==T_REG&&(i->mode&06000)&&current->fsuid) i->mode&=~06000;   // Changed by someone else than root: it may no longer run as its owner
   struct file*f=file_new(); if(!f){ iput(i); return -ENOMEM; } f->ino=i; f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC);
   if(i->proc>=10){ f->text=kmalloc(16384); int n=f->text?proc_text(i,f->text,16384):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
   if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kmalloc(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
@@ -252,7 +271,7 @@ i64 sys_getdents(struct file*f,u64 u,u64 n){
     if(f->pos<50){ EM(99,50,T_LNK,"self"); }
     for(;;){ struct task*b=NULL; for(struct task*t=tasks;t;t=t->next) if(t->leader==t&&(u64)t->pid+100>f->pos&&(!b||t->pid<b->pid)) b=t; if(!b) break; char s[16]; ksnprintf(s,16,"%d",b->pid); EM(1000+b->pid,b->pid+100,T_DIR,s); }
   } else if(d->proc==2){ for(int i=0;pp[i].n;i++) if(f->pos<3+(u64)i){ EM(100+i,3+i,T_REG,pp[i].n); } for(int i=0;pd[i].n;i++) if(f->pos<20+(u64)i){ EM(120+i,20+i,T_DIR,pd[i].n); } }
-  else if(d->proc==4||d->proc==5){ struct task*t=find_task(d->pid); char s[16]; if(!t) return -ENOENT; if(d->proc==5){ for(int i=0;t->files&&i<NFD;i++) if(t->files->fd[i]&&f->pos<3+(u64)i){ ksnprintf(s,16,"%d",i); EM(200+i,3+i,T_LNK,s); } }
+  else if(d->proc==4||d->proc==5){ struct task*t=find_task(d->pid); char s[16]; if(!t) return -ENOENT; if(d->proc==5){ for(int i=0;t->files&&i<t->files->n;i++) if(t->files->fd[i]&&f->pos<3+(u64)i){ ksnprintf(s,16,"%d",i); EM(200+i,3+i,T_LNK,s); } }
     else for(;;){ struct task*b=NULL; for(struct task*q=tasks;q;q=q->next) if(q->tgid==t->tgid&&(u64)q->pid+100>f->pos&&(!b||q->pid<b->pid)) b=q; if(!b) break; ksnprintf(s,16,"%d",b->pid); EM(1000+b->pid,b->pid+100,T_DIR,s); } }
   else for(struct dentry*e=d->kids;e;e=e->next) if(e->seq>f->pos){ EM(e->ino->num,e->seq,e->ino->type,e->name); }
 out: return k?(i64)k:r;
@@ -279,11 +298,12 @@ int fs_load_tar(u8*t,u64 n,u32 lba){ int cnt=0;   // lba: where it is on the dis
     else if(h[156]=='0'||!h[156]){ put_file(nm,T_REG,m,NULL); if(!namei(root,nm,0,&i)){ i->size=i->bsz=sz; i->base=1; if(lba) i->sys=lba+(o+512)/512; else i->mem=h+512; iput(i); } }
     o+=512+((sz+511)&~511ULL); }
   return cnt; }
-static void dev(const char*n,int k){ struct inode*d=mkdirs("dev"),*i=inode_new(T_CHR,0666); i->dev=k; dir_add(d,n,i); iput(i); }
+static void dev(const char*n,int k){ static const char pub[]=" null zero full random urandom tty ptmx ",ro[]=" keymap boot bootlog usb net resolv disk changes "; char w[16]; ksnprintf(w,16," %s ",n); struct inode*d=mkdirs("dev"),*i=inode_new(T_CHR,strstr(pub,w)?0666:strstr(ro,w)?0644:0600);   // The screen, the keyboard and so on are given to whoever signs in (user/sudo.c)
+  i->dev=k; dir_add(d,n,i); iput(i); }
 void pts_node(int n,int add){ char b[8]; ksnprintf(b,8,"%d",n); struct inode*d=mkdirs("dev/pts"); if(!add){ dir_del(d,b); return; } struct inode*i=inode_new(T_CHR,0620); i->dev=DEV_PTS; i->pid=n; dir_add(d,b,i); iput(i); }
 void fs_init(void){
   root=inode_new(T_DIR,0755); root->parent=root; root->nlink=1; mkdirs("tmp"); mkdirs("home"); mkdirs("etc"); mkdirs("bin");
   dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("bootlog",DEV_BOOTLOG); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON); dev("disk",DEV_DISK); dev("changes",DEV_CHANGES);
-  struct inode*p=mkdirs("proc"); p->proc=1; p->vol=1; mkdirs("dev")->vol=1; mkdirs("dev/pts")->vol=1; mkdirs("dev/shm")->vol=1; mkdirs("tmp")->vol=1;
+  struct inode*p=mkdirs("proc"); p->proc=1; p->vol=1; mkdirs("dev")->vol=1; mkdirs("dev/pts")->vol=1; mkdirs("dev/shm")->vol=1; mkdirs("tmp")->vol=1; mkdirs("dev/.sys")->vol=1; mkdirs("dev/.sys")->mode=0700|T_DIR<<12; /* temporary files of root */ mkdirs("tmp")->mode=mkdirs("dev/shm")->mode=01777|T_DIR<<12;
 }
 void fs_built(void){ building=0; }

@@ -6,8 +6,8 @@ from resize import Vnc, port
 import os
 BIN = pathlib.Path(os.environ.get("LAMELLA_IMG", R / "build/lamella.img"))
 class Desk:
-    def __init__(s, dev="virtio-gpu-pci", mem=64, extra=()):
-        p = port(); s.v = VM(BIN, mem, extra=("-nodefaults", "-vga", "none", "-device", dev, *extra, "-vnc", f"127.0.0.1:{p - 5900}")); s.o = []; s.n = 0; s.v.boot(40); s.c = Vnc(p); s.dev = dev
+    def __init__(s, dev="virtio-gpu-pci", mem=64, extra=(), img=None):
+        p = port(); s.v = VM(img or BIN, mem, extra=("-nodefaults", "-vga", "none", "-device", dev, *extra, "-vnc", f"127.0.0.1:{p - 5900}")); s.o = []; s.n = 0; s.v.boot(40); s.c = Vnc(p); s.dev = dev
     def why(s, e):
         """When it stopped halfway: how QEMU ended, the record of forced CPU resets (fatal kernel errors), and the last output"""
         time.sleep(.5); f = s.v.dir / "cpu.log"; log = f.read_text(errors="replace") if f.exists() else ""; i = log.find("Triple fault"); return f"NG exception {repr(e)[-500:]}\n   QEMU exit code: {s.v.p.poll()}  resets: {log[i:i + 1200] if i >= 0 else 'none'}\n   last output: {s.v.out[-500:]!r}"
@@ -49,8 +49,8 @@ def basic():
         c.drag(787, 479, 640, 380); d.same("drag the edge to shrink");
         d.keys("b u s y b o x spc s t t y spc s i z e shift-dot slash t m p slash s ret"); d.ok("columns of the terminal follow", d.wait(lambda: re.match(r"^\d+ \d+$", v.run("cat /tmp/s 2>/dev/null")) and v.run("cat /tmp/s") != "24 80"), v.run("cat /tmp/s"))
         c.click(300, 72, 2); d.same("double-click maximizes"); c.click(300, 12, 2); d.same("and again restores")
-        c.click(20, 580); d.same("menu"); c.click(68, 351); d.ok("Files from the menu", d.wait(lambda: d.stat()[2] == 2)); d.same("2 windows")
-        d.keys("meta_l"); time.sleep(.3); c.click(68, 353); d.ok("Settings from the menu", d.wait(lambda: d.stat()[2] == 3)); d.same("3 windows"); d.shot("three")
+        c.click(20, 580); d.same("menu"); c.click(68, 293); d.ok("Files from the menu", d.wait(lambda: d.stat()[2] == 2)); d.same("2 windows")
+        d.keys("meta_l"); time.sleep(.3); c.click(68, 327); d.ok("Settings from the menu", d.wait(lambda: d.stat()[2] == 3)); d.same("3 windows"); d.shot("three")
         d.keys("alt-tab"); d.same("Alt+Tab"); d.keys("alt-f4"); d.ok("Alt+F4 closes", d.wait(lambda: d.stat()[2] == 2)); d.same("after closing")
         d.keys("meta_l-left"); d.same("Win+Left fills the left half"); im = d.shot("snap"); d.keys("meta_l-down"); d.same("Win+Down restores"); d.keys("meta_l-d"); time.sleep(.3); d.same("Win+D hides everything"); d.keys("alt-tab alt-tab"); d.same("show hidden windows")
         c.drag(400, 40, 799, 300); d.same("to the right edge"); c.click(700, 560, 1); c.ptr(790, 560, 4); c.ptr(790, 560); d.same("right button")
@@ -110,14 +110,14 @@ def text():
     """3 ways to draw text, and Japanese. The share of colored pixels tells which way was used"""
     d = Desk(); c = d.c; v = d.v
     def look(name):   # cut out only the values on the About page and return the number of colors used
-        at(60, 350); im = d.shot(name); at(60, 70); return len(im.crop((X + 348, Y + 168, X + 640, Y + 214)).getcolors(1 << 20))
+        at(60, 390); im = d.shot(name); at(60, 70); return len(im.crop((X + 348, Y + 234, X + 640, Y + 280)).getcolors(1 << 20))
     try:
         v.run("mkdir /tmp/j; echo x > '/tmp/j/\u65e5\u672c\u8a9e\u306e\u30e1\u30e2.txt'; echo x > '/tmp/j/\u30ab\u30bf\u30ab\u30ca ABC.txt'; echo x > /tmp/j/bad$(busybox printf '\\377\\376').txt; desktop >/tmp/desk.log 2>&1 &"); d.wait(lambda: d.stat()[2] == 0, 8)
         v.run("files /tmp/j & sleep 1; settings &"); d.wait(lambda: d.stat()[2] == 2); time.sleep(.8); X, Y = win(d.shot("w")); at = lambda x, y: (c.click(X + x, Y + y), time.sleep(.3)); px = lambda im, x, y: im.getpixel((X + x, Y + y)); conf = lambda: v.run("cat /home/.desktop"); show = lambda: v.run("grep -c . /home/.desktop")
-        for i, n in enumerate("Display Appearance Accessibility Keyboard Startup Network Storage Update About".split()): at(60, 30 + i * 40); d.same(n)
-        at(140, 435); d.same("Advanced"); at(60, 70); sm = look("t-smooth"); at(492, 192); d.same("ClearType"); ct = look("t-clear"); at(268, 192); d.same("dot text"); dt = look("t-dots")
+        for i, n in enumerate("Display Appearance Accessibility Keyboard Startup Network Storage Update Users About".split()): at(60, 30 + i * 40); d.same(n)
+        at(140, 475); d.same("Advanced"); at(60, 70); sm = look("t-smooth"); at(492, 192); d.same("ClearType"); ct = look("t-clear"); at(268, 192); d.same("dot text"); dt = look("t-dots")
         d.ok("dot text: only 2 colors", dt == 2, dt); d.ok("Smooth: shades of one color", 20 < sm <= 256, sm); d.ok("ClearType: a different strength for each color", ct > sm * 2, ct)
-        at(492, 192); d.ok("the setting stays", conf() == "text 2\ncolor 0\nsettings advanced"); at(140, 435)
+        at(492, 192); d.ok("the setting stays", conf() == "text 2\ncolor 0\nsettings advanced"); at(140, 475)
         im = d.shot("blue"); at(576, 83); d.same("switch to teal"); jm = d.shot("teal"); d.ok("the title bar changes color", im.getpixel((X + 200, Y - 18)) == (0x5a, 0xa9, 0xe6) and jm.getpixel((X + 200, Y - 18)) == (0x20, 0xa0, 0x96)); d.ok("the setting stays (color)", conf() == "text 2\ncolor 1\nwas 1")
         d.keys("alt-f4"); time.sleep(.5); d.shot("t-jp"); d.same("Japanese file names"); d.ok("the server is still running", d.stat()[2] == 1)
     except Exception as e: d.o.append(d.why(e))
@@ -133,7 +133,7 @@ def settings():
         # without the mouse: Tab to Accessibility, open it, turn High contrast on and off
         at(60, 70); d.keys("tab"); d.keys("shift-tab"); d.keys("down"); d.keys("up"); d.keys("down"); time.sleep(.2); d.shot("kb"); d.same("focus moves with the keys"); d.keys("ret"); time.sleep(.3); d.keys("right"); time.sleep(.2); d.shot("kb2"); d.same("   into the page"); d.keys("spc"); time.sleep(.4); d.ok("high contrast with the keys alone", "color 2" in conf(), conf()); d.keys("spc"); time.sleep(.3); d.ok("   and off again", "color 0" in conf(), conf()); d.keys("left"); d.keys("up"); d.keys("ret"); time.sleep(.3); d.same("   left arrow returns to the list"); d.keys("shift-tab"); d.same("   Shift+Tab")
         at(60, 190); at(480, 83); d.ok("Startup: desktop", v.run("cat /etc/start") == "desktop"); d.shot("set-start"); at(576, 83); d.ok("   shell", v.run("cat /etc/start") == "shell"); d.same("   display"); v.run("rm /etc/start"); at(60, 310); at(276, 130); d.wait(lambda: 0, 2); d.shot("set-online"); d.same("Check online (no line)")
-        at(140, 435); v.run("echo x > /etc/zz"); at(60, 270); at(304, 232); d.shot("set-sure"); d.ok("asks before undoing", "zz" in v.run("cat /dev/changes") and d.stat()[2] == 2); d.same("the question is shown"); at(460, 232); d.same("cancel")
+        at(140, 475); v.run("echo x > /etc/zz"); at(60, 270); at(304, 232); d.shot("set-sure"); d.ok("asks before undoing", "zz" in v.run("cat /dev/changes") and d.stat()[2] == 2); d.same("the question is shown"); at(460, 232); d.same("cancel")
         d.ok("no errors in the log", v.run("cat /tmp/desk.log") == "")
     except Exception as e: d.o.append(d.why(e))
     finally: d.v.close()
@@ -152,16 +152,51 @@ def select():
     finally: d.v.close()
     return "== Selection box\n   " + "\n   ".join(d.o)
 
+def motion():
+    """Animations: a step in between is really drawn, the end is the same as without, and Off draws no steps. The task manager and the settings of the wheel and pointer"""
+    d = Desk(); c = d.c; v = d.v
+    try:
+        steps = lambda: int(re.search(r"moving (\d+)", v.run("desktop --stat"))[1]); v.run("echo 'anim 3' > /home/.desktop"); d.start(); p = re.search(r"^\s*(\d+).* desktop", d.ps(), re.M)[1]; a = d.shot("a"); v.run(f"files & sleep 0.1; kill -STOP {p}"); b = d.shot("mid"); v.run(f"kill -CONT {p}"); time.sleep(.8); e = d.shot("b")
+        q = [im.getpixel((400, 470)) for im in (a, b, e)]; d.ok("a window fades in", q[1] not in (q[0], q[2]) and q[0] != q[2], q); d.same("   the end"); n = steps(); d.keys("alt-f4"); time.sleep(.7); d.ok("a window fades out", steps() > n, f"{steps() - n} steps"); d.same("   the end")
+        d.keys("meta_l-up"); d.same("maximize"); d.keys("meta_l-down"); d.same("restore"); d.keys("meta_l-down"); d.same("minimize"); d.keys("alt-tab"); d.same("show again"); d.keys("meta_l"); d.same("menu"); d.keys("esc"); d.same("close the menu"); v.run("files & sleep .05; kill $!"); time.sleep(.4); d.same("closed while opening"); d.keys("meta_l-left meta_l-right meta_l-up meta_l-down"); d.same("one after another")
+        v.run("settings appearance & sleep 1"); X, Y = win(d.shot("mo-set")); c.click(X + 540, Y + 149); time.sleep(.5); c.click(X + 540, Y + 187); time.sleep(.6); d.ok("Animations: Off", "anim 0" in v.run("cat /home/.desktop"), v.run("cat /home/.desktop").replace("\n", " / ")); n = steps(); d.keys("alt-f4"); time.sleep(.3); d.ok("   no steps when off", steps() == n); d.same("   the end")
+        # task manager: a busy program is on top, is ended with the button, and Lamella itself cannot be
+        v.run("(while :; do :; done) & echo $! > /tmp/p"); d.keys("ctrl-shift-esc"); d.ok("Ctrl+Shift+Esc opens the task manager", d.wait(lambda: d.stat()[2] == 2)); time.sleep(2.5); X, Y = win(d.shot("tasks")); busy = lambda: re.search(r"^\s*\d+\s+\d+ R .* -sh$", d.ps(), re.M); d.ok("   something is busy", busy() is not None); c.click(X + 100, Y + 154); time.sleep(.3); d.shot("tasks-sel"); c.click(X + 480, Y + 414); d.ok("   End task ends the busy one", d.wait(lambda: not busy())); d.shot("tasks-end")
+        n = v.run("ps"); c.click(X + 60, Y + 125); time.sleep(.3); c.click(X + 100, Y + 154); time.sleep(.2); d.keys("delete"); time.sleep(.5); d.shot("tasks-need"); d.ok("   the desktop cannot be ended", d.stat()[2] == 2); d.keys("alt-f4"); d.ok("   closes", d.wait(lambda: d.stat()[2] == 1))
+        # wheel and pointer. Files in a folder with a long list: how far one step of the wheel goes
+        v.run("files /linux & sleep .8"); X, Y = win(d.shot("wh0")); c.ptr(X + 300, Y + 200)
+        def turn(b): c.ptr(X + 300, Y + 200, b); c.ptr(X + 300, Y + 200); time.sleep(.4); return d.shot("wheel")
+        same = lambda a, b: ImageChops.difference(a.crop((0, 0, 800, 560)), b.crop((0, 0, 800, 560))).getbbox() is None; t0 = turn(8); t1 = turn(16); t2 = turn(8); d.ok("the wheel moves the list and back", not same(t0, t1) and same(t0, t2)); v.run("settings mouse & sleep 1"); X2, Y2 = win(d.shot("mouse")); d.same("the page for the mouse")
+        c.click(X2 + 590, Y2 + 149); time.sleep(.4); c.click(X2 + 560, Y2 + 215); time.sleep(.3); d.shot("mouse2"); c.click(X2 + 560, Y2 + 253); time.sleep(.4); d.same("   after choosing"); d.ok("the settings are kept together", {"natural 1", "lines 1", "anim 0"} <= set(v.run("cat /home/.desktop").split("\n")), v.run("cat /home/.desktop").replace("\n", " / ")); d.keys("alt-f4"); time.sleep(.4); t3 = turn(8); t4 = turn(16); d.ok("natural scrolling is the other way around", not same(t0, t3) and same(t0, t4))
+        d.ok("no errors in the log", v.run("cat /tmp/desk.log") == "")
+    except Exception as e: d.o.append(d.why(e))
+    finally: d.v.close()
+    return "== Movement, tasks, wheel\n   " + "\n   ".join(d.o)
+
 def card(dev, extra, name):
     """Changes the kind of graphics card and mouse, and checks only start, movement and end"""
     d = Desk(dev, extra=extra); c = d.c
     try:
         d.start(); d.ok("start", d.stat()[2] == 1); d.same("right after the start"); c.ptr(400, 300); a = d.shot("m1"); c.ptr(430, 320); c.ptr(460, 340); b = d.shot("m2"); d.ok("the mouse moves the screen", ImageChops.difference(a, b).getbbox() is not None); c.drag(300, 32, 200, 120); d.same("after the move"); d.keys("alt-f4"); d.ok("close", d.wait(lambda: d.stat()[2] == 0)); d.shot(name)
+        if name == "ps2":   # the speed of a mouse that only tells how much it moved
+            def far(n): [d.v.mon(x) or time.sleep(.2) for x in ("mouse_move -100 -100", "mouse_move 30 50")]; a = d.shot("a"); d.v.mon("mouse_move 40 0"); time.sleep(.2); q = ImageChops.difference(a, d.shot("b")).getbbox(); return q[2] - q[0] - 11
+            n = far(0); d.keys("meta_l up up up ret"); d.wait(lambda: "desktop" not in d.ps()); d.v.run("echo 'speed 250' > /home/.desktop"); d.start(); m = far(1); d.ok("pointer speed", n == 40 and m == 100, f"{n} {m}")
     except Exception as e: d.o.append(d.why(e))
     finally: d.v.close()
     return f"== {name}\n   " + "\n   ".join(d.o)
+def x11():
+    """Programs made for X11: requests and answers (tests/xtest.c), then mouse, wheel, keyboard, closing, a window without a frame, and what is left afterwards. The start menu shows installed programs. Needs build.py --test"""
+    d = Desk(img=R / "build/test.img"); c = d.c; v = d.v
+    try:
+        d.start(); r = v.run("xtest", 30); d.ok("protocol", r.endswith("0 failures"), r if "NG" in r or "0 failures" not in r else f"{r.count('ok  ')} checks"); d.ok("   its windows are gone", d.wait(lambda: d.stat()[2] == 1)); d.same("   the screen")
+        v.run("xtest wait >/tmp/xt 2>&1 &"); d.ok("ready", d.wait(lambda: "ready" in v.run("cat /tmp/xt"), 12)); X, Y = win(d.shot("x11")); im = d.shot("a"); d.ok("the picture is in the window", im.getpixel((X + 20, Y + 20)) == (255, 0, 0) and im.getpixel((X + 200, Y + 100)) == (255, 255, 255), [im.getpixel((X + a, Y + b)) for a, b in ((20, 20), (200, 100))]); d.ok("menu window at its place", im.getpixel((425, 305)) == (0, 0, 255)); d.same("   put together")
+        c.click(X + 50, Y + 60); c.ptr(X + 60, Y + 70); [(c.ptr(X + 60, Y + 70, 16), c.ptr(X + 60, Y + 70)) for _ in range(3)]; d.keys("a"); time.sleep(.3); d.keys("alt-f4"); d.ok("closes", d.wait(lambda: "failures" in v.run("cat /tmp/xt"))); r = v.run("cat /tmp/xt"); d.ok("mouse, wheel, keyboard", r.endswith("0 failures"), "" if "NG" not in r else r[-400:]); d.same("   the screen")
+        v.run("mkdir -p /usr/share/applications; printf '[Desktop Entry]\\nName=Test Program\\nExec=/bin/xtest wait %U\\n' > /usr/share/applications/t.desktop"); d.keys("meta_l"); time.sleep(.5); im = d.shot("x11-menu"); d.keys("down"); d.keys("ret"); d.ok("start from the menu", d.wait(lambda: d.stat()[2] == 3, 8)); d.keys("alt-f4"); d.ok("   closes", d.wait(lambda: d.stat()[2] == 1)); v.run("rm /usr/share/applications/t.desktop"); d.same("   the screen")
+    except Exception as e: d.o.append(d.why(e))
+    finally: v.close()
+    return "== X11 programs\n" + "\n".join(d.o)
 if __name__ == "__main__":
     n = next((int(a[7:]) for a in sys.argv if a.startswith("--fuzz=")), 15); pick = [a for a in sys.argv[1:] if a[0] != "-"]
-    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "select": (select,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
+    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "select": (select,), "motion": (motion,), "x11": (x11,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
     with cf.ThreadPoolExecutor(2) as ex:
         for f in [ex.submit(*T[k]) for k in (pick or T)]: print(f.result(), flush=True)

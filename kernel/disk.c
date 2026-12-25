@@ -137,14 +137,14 @@ int fs_move(struct inode*i,int vol){
 
 // ---- Index ----
 enum { R_END, R_DIR, R_IN, R_REG, R_LNK, R_FIFO, R_HARD, R_GONE, R_ATTR };   // IN: into a system folder. GONE: a system file was deleted. ATTR: only the mode changed
-struct rec { u8 type,nlen; u16 mode; u32 nx; u64 size,mtime; u32 id,pad; };
+struct rec { u8 type,nlen; u16 mode; u32 nx; u64 size,mtime; u32 id,own; };   // own: user | group<<16 (0 = root, also in disks of 0.6 and older)
 static u64 sum64(const void*b,u64 n,u64 s){ const u64*p=b; for(n=(n+7)/8;n--;p++){ s=(s^*p)*0x9e3779b97f4a7c15ULL; s^=s>>29; } return s; }
 struct ms { int count,err; u64 len,sum; u32 n,k,o; struct run*mx; u32 nmx; };
 static void mflush(struct ms*m){   // Write what was collected to the blocks that were assigned
   u32 b=(m->n+4095)/4096,at=0; memset(F.bb+m->n,0,b*4096-m->n); m->sum=sum64(F.bb,m->n,m->sum);
   while(b&&!m->err){ if(m->k>=m->nmx){ m->err=-EIO; break; } u32 t=MIN(b,m->mx[m->k].n-m->o); if(disk_rw(LBA(m->mx[m->k].blk+m->o),F.bb+at*4096,t*8,2)) m->err=-EIO; at+=t; b-=t; m->o+=t; if(m->o==m->mx[m->k].n) m->k++,m->o=0; } m->n=0; }
 static void mput(struct ms*m,const void*d,u64 n){ m->len+=n; if(m->count) return; const u8*b=d; while(n){ u32 t=MIN(n,CHUNK-m->n); memcpy(F.bb+m->n,b,t); m->n+=t; b+=t; n-=t; if(m->n==CHUNK) mflush(m); } }
-static void mrec(struct ms*m,int type,const char*name,int mode,struct inode*i){ struct rec r={type,name?strlen(name):0,mode,0,0,0,0,0}; if(i){ r.size=i->size; r.mtime=i->mtime; if(type==R_REG) r.nx=i->nx; if((type==R_REG||type==R_HARD)&&i->nlink>1) r.id=i->num; } mput(m,&r,sizeof r); if(name) mput(m,name,r.nlen); }
+static void mrec(struct ms*m,int type,const char*name,int mode,struct inode*i){ struct rec r={type,name?strlen(name):0,mode,0,0,0,0,0}; if(i){ r.own=i->uid|i->gid<<16; r.size=type==R_ATTR?0:i->size; r.mtime=type==R_ATTR?0:i->mtime; if(type==R_REG) r.nx=i->nx; if((type==R_REG||type==R_HARD)&&i->nlink>1) r.id=i->num; } mput(m,&r,sizeof r); if(name) mput(m,name,r.nlen); }
 static int saved(struct inode*i){ return !i->vol&&!i->proc&&(i->type==T_DIR||i->type==T_REG||i->type==T_LNK||i->type==T_FIFO); }
 // Mark the folders that hold changes. System contents that are not in their own place become ours. cb, if given, is told about every change
 static int pkg_top(const char*n){ static const char*const t[]={"usr","var","lib","lib64","sbin","run"}; for(int k=0;k<6;k++) if(!strcmp(n,t[k])) return 1; return 0; }   // Where apt puts things. Counted apart from changed system files
@@ -162,7 +162,7 @@ static void save_tree(struct ms*m){
   for(struct inode*d=(root->cur=root->kids,root);!m->err;){ struct dentry*e=d->cur; if(!e){ if(d==root) break; mrec(m,R_END,NULL,0,NULL); d=d->parent; continue; } d->cur=e->next; struct inode*i=e->ino; if(!saved(i)) continue;
     int s=d->ins&&e->sys;
     if(i->type==T_DIR){ if(s&&i->chgs!=F.mser) continue; mrec(m,s?R_IN:R_DIR,e->name,s&&!i->attr?0xffff:i->mode&07777,i); i->ins=s; if(s) for(struct gone*g=i->gone;g;g=g->next) mrec(m,R_GONE,g->name,0,NULL); DOWN(d,i); continue; }
-    if(i->type==T_REG){ if(s&&i->base){ if(i->attr) mrec(m,R_ATTR,e->name,i->mode&07777,NULL); continue; }
+    if(i->type==T_REG){ if(s&&i->base){ if(i->attr) mrec(m,R_ATTR,e->name,i->mode&07777,i); continue; }
       if(i->nlink>1&&i->hid==ser){ mrec(m,R_HARD,e->name,0,i); continue; } i->hid=ser; mrec(m,R_REG,e->name,i->mode&07777,i); mput(m,i->ext,i->nx*sizeof(struct ext)); continue; }
     if(s) continue; mrec(m,i->type==T_LNK?R_LNK:R_FIFO,e->name,i->mode&07777,i); if(i->type==T_LNK) mput(m,i->link,i->size); }
 }
@@ -193,6 +193,7 @@ static int take(u32 b,u32 n,int old){   // Mark a block found in the index as us
   if(!b||b>=F.total||n>F.total-b||!n) return -1; for(;n--;b++){ if(bget(F.map,b)){ if(old) continue; return -1; } F.map[b>>3]|=1<<(b&7); F.free--; if(old) pl_add(&F.pend[1],b,1); } return 0; }
 static struct dentry*sysent(struct inode*d,const char*n){ for(struct dentry*e=d->kids;e&&e->sys;e=e->next) if(!strcmp(e->name,n)) return e; return NULL; }
 // how: 0=everything 1=only /home 2=only find the blocks in use (previous generation)
+#define OWN(i) ((i)->uid=q.own&0xffff,(i)->gid=q.own>>16)
 static int load(struct sup*s,int how){
   struct rd r={.s=s}; struct inode*d=root; u32 off=0; static struct { u32 id; struct inode*i; } *h; u32 nh=0,ch=0; struct rec q; char nm[256]; int bad=0;
   while(!bad&&(r.pos<s->mlen||r.at<r.n)){
@@ -201,10 +202,10 @@ static int load(struct sup*s,int how){
     switch(q.type){
     case R_END: if(off) off--; else if(how!=2){ if(d==root) bad=1; else { d->mtime=d->bsz; d->bsz=0; d=d->parent; } } continue;
     case R_GONE: if(o) dir_del(d,nm); continue;
-    case R_ATTR: if(o&&o->ino->type==T_REG){ o->ino->mode=q.mode|T_REG<<12; o->ino->attr=1; } continue;
+    case R_ATTR: if(o&&o->ino->type==T_REG){ o->ino->mode=q.mode|T_REG<<12; OWN(o->ino); o->ino->attr=1; } continue;
     case R_DIR: case R_IN: if(skip){ off++; continue; }
-      if(o&&o->ino->type==T_DIR){ i=o->ino; if(q.mode!=0xffff){ i->mode=q.mode|T_DIR<<12; i->attr=1; } i->bsz=q.mtime; d=i; continue; }
-      i=inode_new(T_DIR,q.mode==0xffff?0755:q.mode); if(!i){ bad=1; continue; } if(o) dir_del(d,nm); dir_add(d,nm,i); i->bsz=q.mtime; iput(i); d=i; continue;
+      if(o&&o->ino->type==T_DIR){ i=o->ino; if(q.mode!=0xffff){ i->mode=q.mode|T_DIR<<12; OWN(i); i->attr=1; } i->bsz=q.mtime; d=i; continue; }
+      i=inode_new(T_DIR,q.mode==0xffff?0755:q.mode); if(!i){ bad=1; continue; } OWN(i); if(o) dir_del(d,nm); dir_add(d,nm,i); i->bsz=q.mtime; iput(i); d=i; continue;
     case R_REG: if(q.nx>F.total){ bad=1; continue; }
       if(how==2){ struct ext x; for(u32 k=0;k<q.nx&&!bad;k++) if(rget(&r,&x,sizeof x)||take(x.blk,x.n,1)) bad=1; continue; }
       if(!(i=inode_new(T_REG,q.mode))){ bad=1; continue; } if(q.nx&&!(i->ext=kmalloc(q.nx*sizeof(struct ext)))){ iput(i); bad=1; continue; } i->cx=q.nx; i->size=q.size;
@@ -213,6 +214,7 @@ static int load(struct sup*s,int how){
     case R_LNK: { char*l=q.size<4096?kmalloc(q.size+1):NULL; if(!l||rget(&r,l,q.size)||(!skip&&!(i=inode_new(T_LNK,0777)))){ kfree(l); bad=1; continue; } if(skip){ kfree(l); continue; } i->link=l; i->size=q.size; break; }
     case R_FIFO: if(skip) continue; if(!(i=inode_new(T_FIFO,q.mode))){ bad=1; continue; } break;
     default: bad=1; continue; }
+    if(q.type!=R_HARD&&!skip&&i) OWN(i);
     if(q.type==R_REG&&q.id){ if(nh==ch){ u32 c=ch?ch*2:32; void*v=kmalloc(c*sizeof*h); if(!v){ iput(i); bad=1; continue; } memcpy(v,h,nh*sizeof*h); kfree(h); h=v; ch=c; } h[nh].id=q.id; h[nh++].i=iget(i); }
     if(o&&q.type==R_REG&&o->ino->type==T_REG){ o->ino->nlink--; iput(o->ino); o->ino=iget(i); i->nlink++; i->mtime=q.mtime; iput(i); continue; }   // A system file that was changed
     if(!skip){ if(o) dir_del(d,nm); if(dir_add(d,nm,i)) bad=1; if(q.type!=R_HARD) i->mtime=q.mtime; } iput(i); }
@@ -256,7 +258,7 @@ void fs_req_safe(void){ if(F.bb) req_put(0,2); }
 int fs_boot_disk(void){   // Can the slot we booted from be read over IDE. If so, system files need not stay in memory
   F.bb=kmalloc(CHUNK); if(!F.bb) panic("memory too small"); if(BOOT->flags&BF_LIVE){ F.state=S_LIVE; return 0; }
   if(hda_match(BOOT->slot_lba[BOOT->slot],BOOTHDR,F.bb)){ kprintf("disk: no IDE disk found, files will be LOST at power off\n"); BOOT->data_secs=0; F.state=S_NONE; return 0; } return 1; }
-void fs_mount(void){
+static void mount_(void){
   if(F.state) return; struct sup*s=kmalloc(8192); struct req q; if(!s) panic("memory too small"); int ok[2],c=-1; if(disk_rw(SUP,s,16,0)||disk_rw(REQ,F.bb,1,0)) goto bad; memcpy(&q,F.bb,sizeof q); if(memcmp(q.magic,"LAMREQ1",8)) q.tries=q.want=0;
   for(int k=0;k<2;k++) ok[k]=sup_ok(&s[k])&&s[k].start+s[k].total*8ULL<=hda_secs; if(ok[0]||ok[1]){ c=ok[1]&&(!ok[0]||s[1].gen>s[0].gen); if(s[c].ver!=1){ F.state=S_NEWER; goto msg; } if(!intact(&s[c])){ kprintf("disk: the newest save is damaged, going back one\n"); ok[c]=0; c^=1; if(!ok[c]||!intact(&s[c])) goto bad; } }
   if(c<0){ int used=0; for(int k=0;k<2;k++) if(!memcmp(s[k].magic,"LAMFS1",7)) used++; if(used==2) goto bad;   // Only one of them: the very first save was cut off
@@ -272,6 +274,11 @@ void fs_mount(void){
 bad: F.state=S_BAD; kfree(s);
 msg: if(F.state==S_SAFE) kprintf("\n\x1b[1;33mSafe start:\x1b[0m your changes to system files are not used, and nothing is saved until you reboot.\nTo undo those changes for good and keep /home, type: disk reset\n\n");
   else kprintf("\ndisk: the saved files cannot be read (%s). Nothing will be written to the disk.\nTo erase them and start again, type: disk erase\n\n",sname[F.state]); }
+// What the installer asked for (the first user and so on) waits in one sector. It becomes /etc/setup, and init does it. Cleared only once that file is safely on the disk
+#define SETUP 81
+void fs_mount(void){
+  mount_(); if(!F.on||disk_rw(SETUP,F.bb,1,0)||memcmp(F.bb,"LAMSET1\n",8)) return; char t[505]; memcpy(t,F.bb+8,504); t[504]=0; put_file("etc/setup",T_REG,0600,NULL); struct inode*i; if(namei(root,"etc/setup",0,&i)) return; int n=strlen(t),ok=inode_write(i,t,0,n)==n; iput(i); F.chg=1;
+  if(ok&&!fs_commit()){ memset(F.bb,0,512); disk_rw(SETUP,F.bb,1,1); } }
 void fs_confirm(void){ if(F.state==S_WAIT) begin(); }
 int fs_sync(void){ if(F.state==S_FULL) begin(); return fs_commit(); }
 void fs_good(void){ if(F.good) return; F.good=1; if(F.tries) req_put(F.tries=0,0); }   // Got as far as waiting for input = the start is complete

@@ -1,0 +1,180 @@
+@name	Français
+Next	Suivant
+Back	Retour
+Cancel	Annuler
+Close	Fermer
+Add	Ajouter
+Save	Enregistrer
+Allow	Autoriser
+Change	Modifier
+Show	Afficher
+Hide	Masquer
+On	Activé
+Off	Désactivé
+Done	Terminé
+none	aucun
+Restart	Redémarrer
+Power off	Éteindre
+Shell	Shell
+Try again	Réessayer
+Welcome to Lamella	Bienvenue dans Lamella
+Version %s	Version %s
+Keyboard	Clavier
+Japanese	Japonais
+US	États-Unis
+High contrast	Contraste élevé
+Language	Langue
+More	Plus
+More languages	Plus de langues
+These come from the internet and are checked with the key of Lamella.	Elles viennent d'internet et sont vérifiées avec la clé de Lamella.
+Getting the languages...	Chargement des langues...
+The languages could not be loaded: %s	Chargement impossible : %s
+there is no network	pas de réseau
+the file is not signed with the right key	le fichier n'a pas la bonne signature
+the file is damaged	le fichier est endommagé
+the server did not send it	le serveur ne l'a pas envoyé
+it could not be saved	enregistrement impossible
+Try it from the CD, or put it on the disk of this computer.	Essayez depuis le CD ou copiez-le sur le disque.
+Esc opens the shell	Esc ouvre le shell
+Try it first	Essayer d'abord
+Text installer	Mode texte
+Install	Installer
+It cannot be installed: %s	Installation impossible : %s
+no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	Aucun disque IDE trouvé.\nEn machine virtuelle, reliez-le à IDE. SATA n'est pas pris en charge.
+the disk is too small	le disque est trop petit
+the system on the CD cannot be read	le système du CD est illisible
+cannot read the disk	lecture du disque impossible
+cannot write to the disk	écriture du disque impossible
+Disk	Disque
+Where Lamella goes.	Emplacement de Lamella.
+%d MB, %s	%d Mo, %s
+has Lamella on it	contient Lamella
+has an older Lamella on it	contient une ancienne Lamella
+has data on it	contient des données
+empty	vide
+On it now: %s	Contenu actuel : %s
+Keep the files in /home	Garder /home
+Erase everything	Tout effacer
+The system is new, your files stay. In the next steps, use the same name as before and they are yours again.	Le système sera neuf et vos fichiers resteront. Reprenez le même nom pour les retrouver.
+The files from before are gone for good.	Les anciens fichiers seront perdus à jamais.
+Everything on this disk will be erased. Nothing is written before the last step.	Tout le disque sera effacé. Rien n'est écrit avant la dernière étape.
+Nothing is written before the last step.	Rien n'est écrit avant la dernière étape.
+How you use it	Utilisation
+You can change what opens first later, in Settings or with startup.	Changez cela plus tard dans Paramètres ou avec startup.
+Desktop	Bureau
+Windows, mouse and apps open at the start.	Fenêtres, souris et applis s'ouvrent au démarrage.
+Command line, with the desktop ready	Terminal, bureau prêt
+The shell opens first. Type desktop when you want windows.	Le shell s'ouvre d'abord. Tapez desktop pour les fenêtres.
+Command line only	Terminal seul
+No desktop at all. For very old or slow computers.	Sans bureau. Pour les ordinateurs anciens ou lents.
+What to install	À installer
+You can leave out what you do not need.	Retirez ce dont vous n'avez pas besoin.
+Kernel, shell, desktop	Noyau, shell, bureau
+Kernel, shell and basic commands	Noyau, shell et commandes de base
+Smooth fonts and Japanese text	Polices lisses et texte japonais
+Windows programs (.exe)	Programmes Windows (.exe)
+BusyBox (extra Linux commands)	BusyBox (commandes Linux en plus)
+Debian packages from the net (apt)	Paquets Debian du réseau (apt)
+Together	Total
+This computer	Cet ordinateur
+Its name and where it is.	Nom et emplacement.
+Name of the computer	Nom de l'ordinateur
+Time zone	Fuseau horaire
+Network	Réseau
+Connected	Connecté
+Not connected. You can go on without it	Non connecté. Vous pouvez continuer
+No network card was found. Lamella works without one	Pas de carte réseau. Lamella fonctionne sans
+Tokyo, Osaka	Tokyo, Osaka
+Seoul	Séoul
+Beijing, Hong Kong, Taipei	Pékin, Hong Kong, Taipei
+Singapore, Kuala Lumpur	Singapour, Kuala Lumpur
+Bangkok, Hanoi, Jakarta	Bangkok, Hanoï, Jakarta
+India	Inde
+Dubai	Dubaï
+Moscow	Moscou
+Istanbul	Istanbul
+Johannesburg	Johannesburg
+Athens, Helsinki, Kyiv	Athènes, Helsinki, Kyiv
+Paris, Berlin, Rome, Madrid	Paris, Berlin, Rome, Madrid
+London, Dublin	Londres, Dublin
+UTC	UTC
+Sao Paulo	São Paulo
+New York, Toronto	New York, Toronto
+Chicago	Chicago
+Denver	Denver
+Los Angeles, Vancouver	Los Angeles, Vancouver
+Alaska	Alaska
+Hawaii	Hawaï
+Auckland	Auckland
+Sydney, Melbourne	Sydney, Melbourne
+Brisbane	Brisbane
+Your account	Votre compte
+This person uses the computer and can change the system.	Cette personne utilise l'ordinateur et peut modifier le système.
+Name (small letters)	Nom (minuscules)
+Password (empty: none)	Mot de passe (vide : aucun)
+Password again	Répétez le mot de passe
+Sign in by itself when the computer starts	Connexion automatique au démarrage
+Without a user	Sans utilisateur
+The two passwords are not the same.	Les mots de passe diffèrent.
+a name is needed	il faut un nom
+the name is too long	le nom est trop long
+use small letters a-z, then also 0-9, - and _	utilisez a-z minuscules, 0-9, - et _
+this name is used by the system	ce nom est utilisé par le système
+this name is already used	ce nom est déjà utilisé
+the name of the computer needs 1 to 63 letters	le nom doit avoir de 1 à 63 lettres
+for the computer use a-z, 0-9 and -	pour le nom, utilisez a-z, 0-9 et -
+Ready	Prêt
+Check it once more. The next button starts.	Vérifiez encore. Suivant lance l'installation.
+Files	Fichiers
+Parts	Éléments
+User	Utilisateur
+Computer	Ordinateur
+/home is kept, everything else is erased	/home est gardé, tout le reste est effacé
+Everything on the disk is erased	Tout le disque est effacé
+The disk is empty	Le disque est vide
+%d of %d, starts with the %s	%d sur %d, commence par %s
+command line	terminal
+desktop	bureau
+, no password	, sans mot de passe
+, signs in by itself	, se connecte automatiquement
+none (everything runs as root)	aucun (tout tourne en root)
+%s, %s, %s keyboard	%s, %s, clavier %s
+Erase and install	Effacer et installer
+Install now	Installer maintenant
+Installing	Installation
+Kernel and shell	Noyau et shell
+Fonts and Japanese	Polices et japonais
+Windows programs	Programmes Windows
+Debian packages (apt)	Paquets Debian (apt)
+Checking	Vérification
+Copying	Copie
+Verifying	Contrôle
+%s   %d%%   about %d seconds left	%s   %d%%   environ %d secondes
+It did not work	Échec
+%s.\nNothing on this disk can start now. Choose Try again, or look at the disk in the shell.	%s.\nDémarrage impossible. Choisissez Réessayer ou examinez le disque dans le shell.
+Lamella is installed	Lamella est installée
+Take out the CD, then restart.	Retirez le CD, puis redémarrez.
+Password	Mot de passe
+Sign in	Connexion
+The password is wrong.	Mot de passe incorrect.
+Permission	Autorisation
+%s may not change the system. An administrator has to sign in and do it.	%s ne peut pas modifier le système. Un administrateur doit le faire.
+Password of %s	Mot de passe de %s
+Add a user	Ajouter un utilisateur
+Update Lamella	Mettre Lamella à jour
+Change a user	Modifier un utilisateur
+Remove a user	Supprimer un utilisateur
+Change what opens at the start	Modifier ce qui s'ouvre au démarrage
+Change the name or the time zone	Modifier le nom ou le fuseau horaire
+Change how files are saved	Modifier l'enregistrement des fichiers
+New user	Nouvel utilisateur
+The files in /home will belong to this user.	Les fichiers de /home appartiendront à cet utilisateur.
+Administrator (may change the system)	Administrateur (peut modifier le système)
+Change password	Changer le mot de passe
+Password now	Mot de passe actuel
+New password	Nouveau mot de passe
+New password again	Répétez le nouveau mot de passe
+Type a new password.	Saisissez un nouveau mot de passe.
+The two new passwords are not the same.	Les nouveaux mots de passe diffèrent.
+The password now is wrong.	Mot de passe actuel incorrect.
+Computer name and time	Nom et heure de l'ordinateur

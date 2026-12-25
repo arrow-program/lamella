@@ -1,0 +1,179 @@
+Next	下一步
+Back	返回
+Cancel	取消
+Close	关闭
+Add	添加
+Save	保存
+Allow	允许
+Change	更改
+Show	显示
+Hide	隐藏
+On	开
+Off	关
+Done	完成
+none	无
+Restart	重新启动
+Power off	关机
+Shell	Shell
+Try again	重试
+Welcome to Lamella	欢迎使用 Lamella
+Version %s	版本 %s
+Keyboard	键盘
+Japanese	日语
+US	英语 (US)
+High contrast	高对比度
+Language	语言
+More	更多
+More languages	更多语言
+These come from the internet and are checked with the key of Lamella.	从网上获取，并用 Lamella 的密钥检查。
+Getting the languages...	正在获取语言...
+The languages could not be loaded: %s	无法获取语言: %s
+there is no network	没有网络
+the file is not signed with the right key	文件的签名不正确
+the file is damaged	文件已损坏
+the server did not send it	服务器没有发送文件
+it could not be saved	无法保存
+Try it from the CD, or put it on the disk of this computer.	可以直接从 CD 试用，或安装到这台电脑的磁盘。
+Esc opens the shell	按 Esc 打开 Shell
+Try it first	先试用
+Text installer	文字安装
+Install	安装
+It cannot be installed: %s	无法安装: %s
+no IDE disk was found.\nIn a virtual machine, attach the disk to an IDE controller. SATA disks are not supported yet.	找不到 IDE 磁盘。\n在虚拟机中，请把磁盘接到 IDE 控制器。目前还不支持 SATA 磁盘。
+the disk is too small	磁盘太小
+the system on the CD cannot be read	无法读取 CD 上的系统
+cannot read the disk	无法读取磁盘
+cannot write to the disk	无法写入磁盘
+Disk	磁盘
+Where Lamella goes.	Lamella 的安装位置。
+%d MB, %s	%d MB，%s
+has Lamella on it	已有 Lamella
+has an older Lamella on it	已有旧版 Lamella
+has data on it	有数据
+empty	空的
+On it now: %s	现有内容: %s
+Keep the files in /home	保留 /home 中的文件
+Erase everything	全部清除
+The system is new, your files stay. In the next steps, use the same name as before and they are yours again.	系统会更新，文件会保留。在后面的步骤中使用以前的名字，文件就还是您的。
+The files from before are gone for good.	以前的文件无法恢复。
+Everything on this disk will be erased. Nothing is written before the last step.	这个磁盘上的所有内容都会被清除。最后一步之前不会写入任何内容。
+Nothing is written before the last step.	最后一步之前不会写入任何内容。
+How you use it	使用方式
+You can change what opens first later, in Settings or with startup.	首先打开什么，以后可以在设置中或用 startup 更改。
+Desktop	桌面
+Windows, mouse and apps open at the start.	启动后显示窗口、鼠标和应用。
+Command line, with the desktop ready	命令行（同时安装桌面）
+The shell opens first. Type desktop when you want windows.	先打开 Shell。输入 desktop 可打开窗口。
+Command line only	仅命令行
+No desktop at all. For very old or slow computers.	不安装桌面。适合很旧或很慢的电脑。
+What to install	安装内容
+You can leave out what you do not need.	不需要的可以去掉。
+Kernel, shell, desktop	内核、Shell、桌面
+Kernel, shell and basic commands	内核、Shell 和基本命令
+Smooth fonts and Japanese text	平滑字体和日语文字
+Windows programs (.exe)	Windows 程序 (.exe)
+BusyBox (extra Linux commands)	BusyBox（更多 Linux 命令）
+Debian packages from the net (apt)	Debian 软件包 (apt)
+Together	合计
+This computer	这台电脑
+Its name and where it is.	名称和所在地。
+Name of the computer	电脑名称
+Time zone	时区
+Network	网络
+Connected	已连接
+Not connected. You can go on without it	未连接。可以继续
+No network card was found. Lamella works without one	找不到网卡。没有也能使用
+Tokyo, Osaka	东京、大阪
+Seoul	首尔
+Beijing, Hong Kong, Taipei	北京、香港、台北
+Singapore, Kuala Lumpur	新加坡、吉隆坡
+Bangkok, Hanoi, Jakarta	曼谷、河内、雅加达
+India	印度
+Dubai	迪拜
+Moscow	莫斯科
+Istanbul	伊斯坦布尔
+Johannesburg	约翰内斯堡
+Athens, Helsinki, Kyiv	雅典、赫尔辛基、基辅
+Paris, Berlin, Rome, Madrid	巴黎、柏林、罗马、马德里
+London, Dublin	伦敦、都柏林
+UTC	协调世界时 (UTC)
+Sao Paulo	圣保罗
+New York, Toronto	纽约、多伦多
+Chicago	芝加哥
+Denver	丹佛
+Los Angeles, Vancouver	洛杉矶、温哥华
+Alaska	阿拉斯加
+Hawaii	夏威夷
+Auckland	奥克兰
+Sydney, Melbourne	悉尼、墨尔本
+Brisbane	布里斯班
+Your account	您的账户
+This person uses the computer and can change the system.	此人使用这台电脑，并可以更改系统。
+Name (small letters)	名字（小写字母）
+Password (empty: none)	密码（留空则没有）
+Password again	再次输入密码
+Sign in by itself when the computer starts	启动时自动登录
+Without a user	不建用户
+The two passwords are not the same.	两次输入的密码不同。
+a name is needed	请输入名字
+the name is too long	名字太长
+use small letters a-z, then also 0-9, - and _	以小写字母开头，也可以用数字、- 和 _
+this name is used by the system	这个名字由系统使用
+this name is already used	这个名字已被使用
+the name of the computer needs 1 to 63 letters	电脑名称需要 1 到 63 个字符
+for the computer use a-z, 0-9 and -	请使用小写字母、数字和 -
+Ready	确认
+Check it once more. The next button starts.	请再检查一次。按下一个按钮就开始。
+Files	文件
+Parts	组件
+User	用户
+Computer	电脑
+/home is kept, everything else is erased	保留 /home，清除其他所有内容
+Everything on the disk is erased	清除磁盘上的所有内容
+The disk is empty	磁盘是空的
+%d of %d, starts with the %s	%d / %d 个，首先打开%s
+command line	命令行
+desktop	桌面
+, no password	，没有密码
+, signs in by itself	，自动登录
+none (everything runs as root)	无（全部以 root 运行）
+%s, %s, %s keyboard	%s，%s，%s键盘
+Erase and install	清除并安装
+Install now	开始安装
+Installing	正在安装
+Kernel and shell	内核和 Shell
+Fonts and Japanese	字体和日语
+Windows programs	Windows 程序
+Debian packages (apt)	Debian 软件包 (apt)
+Checking	正在检查
+Copying	正在复制
+Verifying	正在核对
+%s   %d%%   about %d seconds left	%s   %d%%   大约还有 %d 秒
+It did not work	没有成功
+%s.\nNothing on this disk can start now. Choose Try again, or look at the disk in the shell.	%s。\n现在无法从这个磁盘启动。请重试，或在 Shell 中检查磁盘。
+Lamella is installed	Lamella 已安装
+Take out the CD, then restart.	请取出 CD，然后重新启动。
+Password	密码
+Sign in	登录
+The password is wrong.	密码不正确。
+Permission	权限
+%s may not change the system. An administrator has to sign in and do it.	%s 不能更改系统。需要管理员登录后操作。
+Password of %s	%s 的密码
+Add a user	添加用户
+Update Lamella	更新 Lamella
+Change a user	更改用户
+Remove a user	删除用户
+Change what opens at the start	更改启动时打开的内容
+Change the name or the time zone	更改名称、时区或语言
+Change how files are saved	更改保存方式
+New user	新用户
+The files in /home will belong to this user.	/home 中的文件将属于这个用户。
+Administrator (may change the system)	管理员（可以更改系统）
+Change password	更改密码
+Password now	当前密码
+New password	新密码
+New password again	再次输入新密码
+Type a new password.	请输入新密码。
+The two new passwords are not the same.	两次输入的新密码不同。
+The password now is wrong.	当前密码不正确。
+Computer name and time	名称、时间和语言

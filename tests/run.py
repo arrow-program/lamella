@@ -15,7 +15,8 @@ G = {
  ("mkdir -p /tmp/d/e/f; echo x > /tmp/d/e/f/g; find /tmp/d -type f", "/tmp/d/e/f/g"), ("cp -r /tmp/d /tmp/d2; cat /tmp/d2/e/f/g", "x"), ("mv /tmp/d2 /tmp/d3; ls /tmp/d3", "e"),
  ("rm -r /tmp/d3; ls /tmp", "d"), ("ln -s /tmp/d/e/f/g /tmp/l; cat /tmp/l; readlink /tmp/l 2>/dev/null; ls -l /tmp/l", re.compile("x\n.*-> /tmp/d/e/f/g", re.S)),
  ("seq 1 10 | sort -nr | head -n 3", "10\n9\n8"), ("seq 1 100 | tail -n 2", "99\n100"), ("printf 'a:b:c\\nd:e:f\\n' | cut -d: -f2,3", "b:c\ne:f"), ("printf 'b\\na\\nb\\n' | sort | uniq -c", "1 a\n      2 b"),
- ("printf 'foo1\\nbar\\nfoo22\\n' | grep -n 'o[0-9]+$'", "1:foo1\n3:foo22"), ("echo hello world | sed 's/o/0/g'", "hell0 w0rld"), ("printf abc | sha256sum", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -"),
+ ("printf 'foo1\\nbar\\nfoo22\\n' | grep -nE 'o[0-9]+$'", "1:foo1\n3:foo22"), ("echo hello world | sed 's/o/0/g'", "hell0 w0rld"), ("printf 'sse2\\npni\\na+b\\n(x)\\n' | grep 'sse3\\|pni\\|a+\\|(x)'", "pni\na+b\n(x)"), ("printf 'abab\\nabc\\nfoofoo\\n' | grep -E '^(ab|foo){2}$'", "abab\nfoofoo"), ("echo 2024-12-25 | sed 's/\\([0-9]*\\)-\\(..\\)/\\2.\\1/'; echo aXbX | sed -E 's/(a|b)X/<\\1>/g'", "12.2024-25\n<a><b>"), ("echo abcabd | grep -c '\\(ab\\).*\\1d'; echo x | grep -E '(a|b*)y?x'; echo hi | grep -q '^\\(ha\\|ho\\)'; echo $?", "1\nx\n1"),
+ ("printf abc | sha256sum", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  -"),
  ("calc '(1+2)*3/4 + 2^10'", "1026.25"), ("calc 'sqrt 2'", "1.41421356237"), ("echo ABC | hexdump", re.compile("41 42 43 0a")), ("rm -r /tmp/d; ls /proc/self/", re.compile("cmdline")), ("cat /proc/uptime", re.compile(r"\d+\.\d\d"))],
 "linux": [
  (f"{B} echo hi", "hi"), (f"{B} uname -a", re.compile("Linux lamella")), (f"{B} sh -c 'for i in 1 2 3; do echo $i; done | wc -l'", "3"), (f"seq 1 5 | {B} awk '{{s+=$1}} END {{print s*1.5}}'", "22.5"),

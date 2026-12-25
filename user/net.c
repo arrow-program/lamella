@@ -41,11 +41,18 @@ const char*upd_net_find(struct upd*u){   // Take only the first 512 bytes and lo
   memset(u,0,sizeof*u); u->fd=-1; char url[512]; u8 key[32]; if(conf(url,key)!=3) return "updates from the internet are not set up (/etc/update.conf)"; if(net_wait(8)) return "there is no network"; struct mem m={(u8*)&u->h,0}; const char*e=NULL; for(int i=0;i<2;i++){ m.n=0; if(!(e=http_get(url,0,512,tomem,&m))) break; } if(e) return e;
   if(memcmp(u->h.magic,"LAMUPD1",8)||!u->h.ksecs||!u->h.isecs) return "the file on the server is not an update"; if(upd_signed(&u->h)!=1) return "the update is not signed with the right key"; u->h.ver[15]=0; u->h.note[255]=0; u->size=512*(1+(u64)u->h.ksecs+u->h.isecs); if(u->size>16*1024*1024) return "the file is too large"; u->net=1; strcpy(u->from,"the internet"); return NULL; }
 struct dl { int fd; u64 at,size; void(*cb)(int,const char*); }; static int tofile(void*c,const u8*p,u64 n){ struct dl*d=c; if(pwrite(d->fd,p,n,d->at)!=(i64)n) return -1; d->at+=n; d->cb(d->at*100/d->size,"Downloading"); return 0; }
-#define DLF "/tmp/.update"
+#define DLF "/dev/.sys/update"
 const char*upd_net_load(struct upd*u,void(*cb)(int,const char*)){   // Take all of it to /tmp. If cut off, go on from there
   char url[512]; u8 key[32]; if(conf(url,key)!=3) return "updates from the internet are not set up (/etc/update.conf)"; u64 s[14]={0}; SC(99,s,0,0,0); if(s[5]<u->size+4*1024*1024) return "there is not enough memory"; unlink(DLF); i64 f=open(DLF,O_RDWR|O_CREAT|0200|O_CLOEXEC,0600); if(f<0) return "cannot write to /tmp"; struct dl d={f,0,u->size,cb}; const char*e="the connection was lost";
   for(int bad=0;d.at<d.size&&bad<5;){ u64 was=d.at; e=http_get(url,d.at,d.size-d.at,tofile,&d); if(!e) break; if(!strcmp(e,"stopped")){ e="cannot write to /tmp"; break; } bad=d.at>was?0:bad+1; u64 t[2]={1+bad,0}; SC(35,t,0,0,0); }
   struct uhdr h=u->h; struct upd n; if(!e){ if(upd_find(&n,DLF)) e="the update file is damaged"; else if(memcmp(n.h.sha,h.sha,32)||memcmp(n.h.sig,h.sig,64)||n.size!=u->size){ upd_close(&n); e="the update file changed while downloading. Try again"; } } close(f); unlink(DLF); if(e) return e; strcpy(n.from,u->from); *u=n; return NULL; }   // It stays open, so the contents can be used even after deleting it
+
+// ---- More languages: one signed file with all of them (tools/lang.py), from lang in /etc/update.conf ----
+struct cap { u8*p; u64 n,max; }; static int tocap(void*c,const u8*p,u64 n){ struct cap*m=c; if(n>m->max-m->n) return -1; memcpy(m->p+m->n,p,n); m->n+=n; return 0; }
+const char*lang_get(u8**o,u64*len){   // *o: the records, checked. The caller frees nothing
+  char url[512],lu[512]={0}; u8 key[32],m[45]; if(!(conf(url,key)&2)) return "the file is not signed with the right key"; { i64 f=open("/etc/update.conf",O_CLOEXEC,0); char b[1024]={0}; read(f,b,1023); close(f); char*p=!strncmp(b,"lang ",5)?b:strstr(b,"\nlang "); if(!p) return "the server did not send it"; p=strstr(p,"lang ")+5; for(int i=0;i<511&&p[i]>' ';i++) lu[i]=p[i]; }
+  if(net_wait(8)) return "there is no network"; static u8*buf; enum { MAXL=4<<20 }; if(!buf) buf=malloc(MAXL); struct cap c={buf,0,MAXL}; const char*e="x"; for(int i=0;i<3&&e;i++){ c.n=0; e=http_get(lu,0,0,tocap,&c); } if(e) return "the server did not send it"; if(c.n<72||memcmp(buf,"LAMLANG1",8)) return "the file is damaged";
+  memcpy(m,"Lamella lang\0",13); struct sha s; sha_init(&s); sha_add(&s,buf+72,c.n-72); sha_end(&s,m+13); if(!ed25519_ok(buf+8,m,45,key)) return "the file is not signed with the right key"; *o=buf+72; *len=c.n-72; return NULL; }
 
 // ---- Commands ----
 int net_main(int c,char**v){

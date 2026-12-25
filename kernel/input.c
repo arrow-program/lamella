@@ -11,6 +11,9 @@ i64 in_read(u64 u,u64 n,int nb){
   u64 k=0; while(qr==qw){ if(nb) return -EAGAIN; if(sleep_on(q,0)==-EINTR) return -ERESTART; }
   while(k+sizeof*q<=n&&qr!=qw){ if(copy_to_user(u+k,&q[qr%256],sizeof*q)) return -EFAULT; qr++; k+=sizeof*q; } return k?(i64)k:-EINVAL; }
 static void move(int x,int y){ int w,h; gfx_size(&w,&h); x=MAX(0,MIN(x,w-1)); y=MAX(0,MIN(y,h-1)); if(x==mx&&y==my) return; mx=x; my=y; in_push(IE_MOVE,0,x,y); }
+// How far the pointer goes for a mouse or touchpad that only tells how much it moved, in percent. What is left after rounding is kept for the next time
+static int speed=100,rx,ry; i64 in_speed(u64 p){ if(p<10||p>1000) return -EINVAL; speed=p; rx=ry=0; return 0; }
+static void moverel(int x,int y){ rx+=x*speed; ry+=y*speed; x=rx/100; y=ry/100; rx-=x*100; ry-=y*100; if(x||y) move(mx+x,my+y); }
 static void moveabs(u32 x,u32 y){ int w,h; gfx_size(&w,&h); move((u64)(x&0xffff)*w>>16,(u64)(y&0xffff)*h>>16); }
 static void buttons(int b){ int d=b^btn; btn=b; for(int i=1;i<8;i<<=1) if(d&i) in_push(IE_BTN,i,mx,my); }
 
@@ -31,15 +34,15 @@ static void ps2_start(void){
   cmd(0xae); outb(0xa1,inb(0xa1)&~0x10); }
 void mouse_byte(u8 b){
   if(!in_open) return; if(!pn&&!(b&8)) return; pk[pn++]=b; if(pn<psz) return; pn=0; if(absm==VMMOUSE){ vmm_drain(); return; }
-  if(absm==REL&&!(pk[0]&0xc0)){ int dx=pk[1]-(pk[0]&0x10?256:0),dy=pk[2]-(pk[0]&0x20?256:0); if(dx||dy) move(mx+dx,my-dy); } else if(absm==VBOX) in_tick(1);
+  if(absm==REL&&!(pk[0]&0xc0)){ int dx=pk[1]-(pk[0]&0x10?256:0),dy=pk[2]-(pk[0]&0x20?256:0); if(dx||dy) moverel(dx,-dy); } else if(absm==VBOX) in_tick(1);
   buttons(pk[0]&7); if(psz==4){ int z=(i8)(pk[3]<<4)>>4; if(z) in_push(IE_WHEEL,0,z,0); } }
 // The position in VirtualBox is known only when asked. Ask every 2ms, but only while the mouse is moving (0.2 seconds from the last move)
 u64 in_poll; void in_tick(int force){ static u64 till; u32 x,y; if(!in_open||absm!=VBOX){ in_poll=0; return; } u64 n=now_ns(); if(vbox_mouse(&x,&y,force)) moveabs(x,y),till=n+200000000; in_poll=n<till?n+2000000:0; }
 
 // USB mouse (moves by x,y) and tablet (abs: 0..32767 across the screen). z: wheel, away from you is positive
-void in_mouse(int abs,int b,int x,int y,int z){ if(!in_open) return; if(abs) moveabs(x*2,y*2); else if(x||y) move(mx+x,my+y); buttons(b&7); if(z) in_push(IE_WHEEL,0,-z,0); }
+void in_mouse(int abs,int b,int x,int y,int z){ if(!in_open) return; if(abs) moveabs(x*2,y*2); else if(x||y) moverel(x,y); buttons(b&7); if(z) in_push(IE_WHEEL,0,-z,0); }
 
 int in_start(void){
   fs_good();
-  if(in_open) return -EBUSY; int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; in_open=1; qr=qw; pn=0; btn=0; mx=w/2; my=h/2; ps2_start(); absm=vbox_mouse_on(1)?VBOX:vmm_start()?VMMOUSE:REL; in_push(IE_MOVE,0,mx,my); return 0; }
+  if(in_open) return -EBUSY; int w,h; gfx_size(&w,&h); if(!w) return -ENODEV; in_open=1; speed=100; rx=ry=0; qr=qw; pn=0; btn=0; mx=w/2; my=h/2; ps2_start(); absm=vbox_mouse_on(1)?VBOX:vmm_start()?VMMOUSE:REL; in_push(IE_MOVE,0,mx,my); return 0; }
 void in_stop(void){ if(!in_open) return; if(absm==VBOX) vbox_mouse_on(0); if(absm==VMMOUSE) vmw(41,0xf5,0,0,0); in_open=0; con_redraw(); }

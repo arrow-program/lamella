@@ -5,7 +5,7 @@
 1. **The final goal is to run well in UTM SE on an iPhone.** There is no JIT and every instruction is imitated one by one, so assume it is far slower than a PC.
 2. **You choose what to install.** What you leave out uses no disk and no memory.
 3. **The desktop is written from scratch, without X11.** It draws straight to the frame buffer and reads input from `/dev/input`.
-   Running existing X11 apps is not a goal. What X11 can do should become possible in Lamella's own way.
+   Programs made for X11 (a real web browser above all) open through `x11`, a small X11 server written from scratch that the desktop itself does not use.
 
 4. **One OS for every use.** Desktop, server, network management, TV, phone.
    Instead of a separate OS for each, add groups to one small common base to change its shape.
@@ -14,15 +14,15 @@
 
 | Use | Already there | Still missing |
 |---|---|---|
-| Desktop | Windows, files, terminal, settings, Linux / Windows console programs | Japanese input, sound, Linux programs with windows (browsers would run this way) |
-| Server | Small size, updates that go back if they fail, TCP/IP | Accepting connections, users and permissions, SSH, managing services, virtio disks |
+| Desktop | Windows, files, terminal, settings, Linux / Windows console programs, Linux programs with windows (Chromium) | Japanese input, sound, the sandbox of the browser |
+| Server | Small size, updates that go back if they fail, TCP/IP | Accepting connections, SSH, managing services, virtio disks |
 | Network management | Recording and showing traffic | More than one card, forwarding and NAT, firewall, DHCP and name servers, a list of devices |
 | TV | A screen that adapts to its size | ARM64, a screen for remote controls, sound, video playback (needs help from the hardware). Paid streaming is out of scope, because the copy protection parts are not available |
 | Phone | Starts inside UTM SE on an iPhone | Touch, upright screen, typing. Installing it directly needs ARM64 and parts for each model (radio, battery, camera). Only for models that are open |
 
 How the order is chosen: **start with what everyone uses.**
 
-1. Common base: a file system on the disk (done), USB keyboards and mice (done), users and permissions, UEFI, SATA, NVMe. Every use needs these, and they make it possible to install on a real PC
+1. Common base: a file system on the disk (done), USB keyboards and mice (done), users and permissions (done), UEFI, SATA, NVMe. Every use needs these, and they make it possible to install on a real PC
 2. Server: accepting connections, SSH, services. No graphics drivers are needed, and it builds on the network that is already there
 3. Network management: add forwarding, a firewall and overview screens on top of 2
 4. ARM64: Raspberry Pi and others. The door to TVs and phones

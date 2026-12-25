@@ -2,4 +2,4 @@ help ls cat echo cp mv rm mkdir rmdir ln touch pwd ps kill uname clear head tail
 startup
 more
 less
-pager
+pager id whoami groups users chown chgrp useradd adduser userdel usermod hostname

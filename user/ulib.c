@@ -22,14 +22,19 @@ i64 atoi(const char*s){ i64 v=0; int n=0; while(*s==' ') s++; if(*s=='-') n=1,s+
 // malloc: free lists for sizes that are powers of 2. Above 128KB it is left to mmap, and free gives it back to the OS at once
 static void*fl[32]; static char*hp,*he; static int hlock;
 static void lk(void){ while(__sync_lock_test_and_set(&hlock,1)) SC(24,0,0,0,0); }
-void *malloc(u64 n){
+// Temporary memory: while m_tmp is on, malloc only moves a pointer forward and free does nothing. m_drop gives back everything since the mark (the shell uses this for each turn of a loop)
+int m_tmp; static struct area { struct area*prev; char*p,*e; } *ar;
+struct mark m_mark(void){ return (struct mark){ar,ar?ar->p:NULL}; }
+void m_drop(struct mark m){ while(ar!=m.a){ struct area*o=ar; ar=o->prev; SC(11,o,o->e-(char*)o,0,0); } if(ar) ar->p=m.p; }
+static void*tmp(u64 n){ int k=5; while((1ULL<<k)<n+16) k++; u64 s=1ULL<<k; if(!ar||ar->p+s>ar->e){ u64 g=MAX(s+4096,65536); i64 r=sys6(9,0,g,3,0x22,-1,0); if(r<0) return NULL; struct area*a=(void*)r; a->prev=ar; a->p=(char*)r+32; a->e=(char*)r+g; ar=a; } u64*p=(u64*)ar->p; ar->p+=s; p[0]=k|256; p[1]=n; return p+2; }
+void *malloc(u64 n){ if(m_tmp) return tmp(n);
   if(n>131056){ u64 l=(n+16+4095)&~4095ULL; i64 r=sys6(9,0,l,3,0x22,-1,0); if(r<0) return NULL; *(u64*)r=l; *(u64*)(r+8)=n; return (void*)(r+16); }
   int k=5; while((1ULL<<k)<n+16) k++; lk(); u64*p=fl[k];
   if(p) fl[k]=*(void**)(p+2); else { u64 s=1ULL<<k; if(!hp||hp+s>he){ u64 g=MAX(s,65536); i64 r=sys6(9,0,g,3,0x22,-1,0); if(r<0){ hlock=0; return NULL; } hp=(char*)r; he=hp+g; } p=(u64*)hp; hp+=s; p[0]=k; }
   p[1]=n; __sync_lock_release(&hlock); return p+2;
 }
-void free(void*v){ if(!v) return; u64*p=(u64*)v-2; if(p[0]>=4096){ SC(11,p,p[0],0,0); return; } lk(); int k=p[0]; p[2]=(u64)fl[k]; fl[k]=p; __sync_lock_release(&hlock); }
-void *realloc(void*v,u64 n){ if(!v) return malloc(n); u64*p=(u64*)v-2,cap=p[0]>=4096?p[0]-16:(1ULL<<p[0])-16; if(n<=cap){ p[1]=n; return v; } void*q=malloc(n); if(q){ memcpy(q,v,p[1]); free(v); } return q; }
+void free(void*v){ if(!v) return; u64*p=(u64*)v-2; if(p[0]&256&&p[0]<4096) return; if(p[0]>=4096){ SC(11,p,p[0],0,0); return; } lk(); int k=p[0]; p[2]=(u64)fl[k]; fl[k]=p; __sync_lock_release(&hlock); }
+void *realloc(void*v,u64 n){ if(!v) return malloc(n); u64*p=(u64*)v-2,cap=p[0]>=4096?p[0]-16:(1ULL<<(p[0]&255))-16; if(n<=cap){ p[1]=n; return v; } void*q=malloc(n); if(q){ memcpy(q,v,p[1]); free(v); } return q; }
 
 // printf: also used by the Windows layer, so it handles 32/64-bit sizes and floating point
 static void num(void(*put)(void*,char),void*c,int*n,const char*s,int l,int w,int left,int zero,const char*pre){
@@ -83,6 +88,8 @@ static void oput(void*c,char x){ (void)c; putch(x); } static void eput(void*c,ch
 int printf(const char*f,...){ va_list ap; __builtin_va_start(ap,f); int n=vfmt(oput,NULL,f,ap); __builtin_va_end(ap); return n; }
 int eprintf(const char*f,...){ flush(); va_list ap; __builtin_va_start(ap,f); int n=vfmt(eput,NULL,f,ap); __builtin_va_end(ap); return n; }
 void exit(int c){ flush(); if(werr){ int e=werr; werr=0; eprintf("write error: %s\n",e==-28?"no space left on the disk":e==-5?"disk error":"the output could not be written"); if(!c) c=1; } exit_now(c); for(;;); }
+// A file in the home folder. With sudo, the home of the person who typed it, so that windows keep their colors
+char *getenv(const char*n); const char*homef(const char*n){ static char b[256]; char*h=getenv("LAMELLA_HOME"); if(!h) h=getenv("HOME"); snprintf(b,256,"%s/%s",h&&*h?h:"/home",n); return b; }
 char *getenv(const char*n){ u64 l=strlen(n); for(char**e=environ;*e;e++) if(!strncmp(*e,n,l)&&(*e)[l]=='=') return *e+l+1; return NULL; }
 __asm__(".globl sigrest\nsigrest: mov $15,%eax\n syscall\n"); void sigrest(void);
 void sigset(int s,void*h){ u64 a[4]={(u64)h,0x04000000,(u64)sigrest,0}; SC(13,s,a,0,8); }
@@ -100,3 +107,15 @@ int glob_match(const char*p,const char*s){
 }
 void sort_ptrs(char**a,int n,int(*c)(const char*,const char*)){ // Stable merge sort
   if(n<2) return; int m=n/2; sort_ptrs(a,m,c); sort_ptrs(a+m,n-m,c); char**t=malloc(n*8); int i=0,j=m,k=0; while(i<m&&j<n) t[k++]=c(a[j],a[i])<0?a[j++]:a[i++]; while(i<m) t[k++]=a[i++]; while(j<n) t[k++]=a[j++]; memcpy(a,t,n*8); free(t); }
+// ---- Time zone ----
+static struct { int ok,std,dst; struct { int m,w,d,t; } r[2]; } Z;
+static const char*tz_num(const char*p,int*o){ int g=1,v[3]={0}; if(*p=='-') g=-1,p++; else if(*p=='+') p++; for(int i=0;i<3;i++){ while(*p>='0'&&*p<='9') v[i]=v[i]*10+*p++-'0'; if(*p!=':') break; p++; } *o=g*(v[0]*3600+v[1]*60+v[2]); return p; }
+static const char*tz_name(const char*p){ if(*p=='<'){ while(*p&&*p!='>') p++; return *p?p+1:p; } while((*p|32)>='a'&&(*p|32)<='z') p++; return p; }
+void tz_load(void){
+  char b[80]={0}; i64 f=open("/etc/TZ",O_CLOEXEC,0); if(f>=0){ read(f,b,79); close(f); } memset(&Z,0,sizeof Z); Z.ok=1; if(b[0]<'<') strcpy(b,"JST-9"); const char*p=tz_num(tz_name(b),&Z.std); Z.std=Z.dst=-Z.std; if(*p<'<') return; p=tz_name(p); Z.dst=Z.std+3600; if(*p!=','&&*p>' ') p=tz_num(p,&Z.dst),Z.dst=-Z.dst;
+  for(int i=0;i<2;i++){ if(p[0]!=','||p[1]!='M'){ Z.dst=Z.std; return; } p+=2; int*q=&Z.r[i].m; for(int k=0;k<3;k++){ q[k]=0; while(*p>='0'&&*p<='9') q[k]=q[k]*10+*p++-'0'; if(*p=='.') p++; } Z.r[i].t=7200; if(*p=='/') p=tz_num(p+1,&Z.r[i].t); if(q[0]<1||q[0]>12){ Z.dst=Z.std; return; } } }
+static i64 civil(i64 y,int m,int d){ y-=m<=2; i64 e=(y>=0?y:y-399)/400; int yo=y-e*400,dy=(153*(m+(m>2?-3:9))+2)/5+d-1; return e*146097+yo*365+yo/4-yo/100+dy-719468; }
+i64 tz_off(i64 t){
+  if(!Z.ok) tz_load(); if(Z.std==Z.dst) return Z.std; i64 z=(t+Z.std)/86400+719468,e=z/146097; int de=z-e*146097,yo=(de-de/1460+de/36524-de/146096)/365,dy=de-(365*yo+yo/4-yo/100); i64 y=yo+e*400+((5*dy+2)/153>=10); i64 at[2];
+  for(int i=0;i<2;i++){ int m=Z.r[i].m; i64 a=civil(y,m,1); int d=(Z.r[i].d-(int)((a+4)%7)+7)%7+(Z.r[i].w-1)*7; i64 n=civil(m==12?y+1:y,m==12?1:m+1,1)-a; while(d>=n) d-=7; at[i]=(a+d)*86400+Z.r[i].t-(i?Z.dst:Z.std); }   // When summer time begins and ends in this year
+  int on=at[0]<at[1]?t>=at[0]&&t<at[1]:t>=at[0]||t<at[1]; return on?Z.dst:Z.std; }

@@ -87,28 +87,31 @@ def symbols(pe):
 def main():
     objs = []
     for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
-        o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', "-c", R / "kernel" / s, "-o", o); objs.append(o)
+        o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', *(["-DTRACE"] if os.environ.get("LAMELLA_TRACE") else []), "-c", R / "kernel" / s, "-o", o); objs.append(o)
     (B / "ksyms.bin").write_bytes(struct.pack("<I", 0)); (B / "ksyms.S").write_text('.section .rdata,"dr"\n.balign 8\n.globl ksyms\nksyms: .incbin "build/ksyms.bin"\n'); objs.append(B / "k_syms.o")
     for _ in range(2):   # The first pass finds the addresses, the second puts in the table (it comes after .text, so addresses do not change)
         run("gcc", "-c", B / "ksyms.S", "-o", B / "k_syms.o"); kernel = flat("kernel", objs, "kernel/link.ld", 0xffffffff80000000, "_kstart"); s = symbols(B / "kernel.pe"); same = s == (B / "ksyms.bin").read_bytes(); (B / "ksyms.bin").write_bytes(s)
     assert same or symbols(B / "kernel.pe") == s
     files = {}   # contents of the initrd: path -> (mode, bytes) / link target
     for f in sorted((R / "rootfs").rglob("*")):
-        if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
+        if f.is_file(): files[f.relative_to(R / "rootfs").as_posix()] = (0o755 if "bin" in f.parts else 0o644, f.read_bytes().replace(b"\r\n", b"\n") if f.suffix in (".sh", ".txt", "") else f.read_bytes())
     files["etc/os-release"] = (0o644, f'NAME="Lamella"\nID=lamella\nVERSION="{VERSION}"\nBUILD_ID={NUM}\n'.encode())
     files["etc/resolv.conf"] = "/dev/resolv"   # DHCP decides the name server
-    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/inst.c", "user/fetch.c", "user/kbox.c"]).read_bytes())
+    files["bin/kbox"] = (0o755, user("kbox", ["user/ulib.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/inst.c", "user/fetch.c", "user/acct.c", "user/users.c", "user/kbox.c"]).read_bytes())
     if "--no-apt" not in sys.argv:   # optional: the tool that installs Debian packages
         files["bin/apt"] = (0o755, user("apt", ["user/ulib.c", "user/sha.c", "user/crypto.c", "user/tls.c", "user/net.c", "user/upd.c", "user/unpack.c", "user/pgp.c", "user/index.c", "user/solve.c", "user/apt.c"]).read_bytes())
         for n in ("apt-get", "apt-cache", "dpkg", "dpkg-query"): files["bin/" + n] = "apt"
     else: files = {k: v for k, v in files.items() if not k.startswith("etc/apt/")}
     files["bin/sh"] = (0o755, user("sh", ["user/ulib.c", "user/sh.c"]).read_bytes())
-    files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/init.c"]).read_bytes())
+    files["bin/init"] = (0o755, user("init", ["user/ulib.c", "user/sha.c", "user/crypto.c", "user/acct.c", "user/init.c"]).read_bytes())
+    files["bin/sudo"] = (0o4755, user("sudo", ["user/ulib.c", "user/sha.c", "user/crypto.c", "user/acct.c", "user/sudo.c"]).read_bytes()); files["bin/su"] = files["bin/passwd"] = "sudo"
+    files["etc/shadow"] = (0o600, files["etc/shadow"][1])
     if "--no-desktop" not in sys.argv:   # optional: the desktop
         files["bin/desktop"] = (0o755, user("desktop", ["user/ulib.c", "user/gui.c", "user/font.c", "user/desktop.c"]).read_bytes())
-        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/fps.c", "user/settings.c", "user/apps.c"]).read_bytes())
+        files["bin/x11"] = (0o755, user("x11", ["user/ulib.c", "user/gui.c", "user/font.c", "user/x11.c"]).read_bytes())
+        files["bin/term"] = (0o755, user("apps", ["user/ulib.c", "user/gui.c", "user/font.c", "kernel/vt.c", "user/sha.c", "user/upd.c", "user/net.c", "user/tls.c", "user/crypto.c", "user/traffic.c", "user/fps.c", "user/tasks.c", "user/settings.c", "user/acct.c", "user/inst.c", "user/card.c", "user/apps.c"]).read_bytes())
         for f in sorted((R / "assets/fonts").glob("*")) if "--no-fonts" not in sys.argv else []: files["lamella/fonts/" + f.name] = (0o644, f.read_bytes())
-        pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo", "network"]   # same order as I_* in gui.h
+        pics = {p.stem.lower(): p for p in pathlib.Path(os.environ.get("LAMELLA_ICONS", R / "assets/icons")).glob("*.png")}; names = ["app", "terminal", "files", "settings", "console", "restart", "power", "document", "logo", "network", "tasks"]   # same order as I_* in gui.h
         for x in sorted(set(pics) - set(names)): print(f"Note: assets/icons/{x}.png is not used (names you can use: {', '.join(names)})")
         if set(pics) & set(names):
             from PIL import Image; o = b""
@@ -118,7 +121,7 @@ def main():
                     if im.width != im.height: w = max(im.size); sq = Image.new("RGBA", (w, w)); sq.paste(im, ((w - im.width) // 2, (w - im.height) // 2)); im = sq
                     r, g, b, al = im.resize((z, z), Image.LANCZOS).split(); o += Image.merge("RGBA", (b, g, r, al)).tobytes()
             files["lamella/icons.bin"] = (0o644, o)
-        for a in ("files", "settings", "updater", "network", "fps"): files["bin/" + a] = "term"
+        for a in ("files", "settings", "updater", "network", "tasks", "fps", "setup", "login", "ask", "newuser", "newpass", "region"): files["bin/" + a] = "term"
     for a in (R / "user/applets.txt").read_text().split(): files["bin/" + a] = "kbox"
     if (R / "win/winrun.c").exists(): files["bin/winrun"] = (0o755, user("winrun", ["user/ulib.c", "win/winrun.c"], 0x10000000).read_bytes())
     for c in sorted((R / "win/samples").glob("*.c*")):
@@ -130,6 +133,7 @@ def main():
         files["linux/busybox"] = (0o755, bb.read_bytes())
         for a in "awk ar bunzip2 bzcat bzip2 chgrp chown comm cpio dc diff dos2unix egrep expand expr fgrep fold ftpget getopt groups gunzip gzip id ipcalc less logger logname md5sum mkfifo mktemp nc nice nohup nslookup od paste patch pgrep pidof pkill readlink realpath renice setsid sha1sum sha512sum split stty tac tar timeout truncate tty unexpand unix2dos unxz unzip vi watch wget whoami xz xzcat zcat".split():
             if "bin/" + a not in files: files["linux/" + a] = "busybox"   # common commands that Lamella does not have
+    if "--test" in sys.argv: files["bin/xtest"] = (0o755, user("xtest", ["user/ulib.c", "tests/xtest.c"]).read_bytes())
     for f in sorted((R / "extra").glob("*")) if "--test" in sys.argv else []: files[f"extra/{f.name}"] = (0o755, f.read_bytes())
     def tarball(files):
         t = io.BytesIO()

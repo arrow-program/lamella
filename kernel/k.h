@@ -36,7 +36,9 @@ static inline u8 inb(u16 p){ u8 v; __asm__ volatile("inb %1,%0":"=a"(v):"Nd"(p))
 static inline u16 inw(u16 p){ u16 v; __asm__ volatile("inw %1,%0":"=a"(v):"Nd"(p)); return v; }
 static inline void wrmsr(u32 m, u64 v){ __asm__ volatile("wrmsr"::"c"(m),"a"((u32)v),"d"((u32)(v>>32))); }
 static inline u64 rdmsr(u32 m){ u32 a,d; __asm__ volatile("rdmsr":"=a"(a),"=d"(d):"c"(m)); return (u64)d<<32|a; }
-static inline u64 rdtsc(void){ u32 a,d; __asm__ volatile("rdtsc":"=a"(a),"=d"(d)); return ((u64)d<<32)|a; }
+static inline u64 rdtsc_raw(void){ u32 a,d; __asm__ volatile("rdtsc":"=a"(a),"=d"(d)); return ((u64)d<<32)|a; }
+// The time on the first core. The counters of the others can differ a lot: after a restart of the machine, VirtualBox puts only the first one back to 0
+extern int smp_on; static inline u64 rdtsc(void){ u64 o=0; if(smp_on) __asm__ volatile("swapgs; mov %%gs:24,%0; swapgs":"=r"(o)); return rdtsc_raw()+o; }
 static inline void setcr3(u64 v){ __asm__ volatile("mov %0,%%cr3"::"r"(v):"memory"); }
 #define MSR_FS 0xc0000100
 #define MSR_GS 0xc0000101
@@ -185,8 +187,8 @@ extern u32 ahci_pcis[4], nvme_pcis[8]; extern int ahci_n, nvme_n, sd_n; void sd_
 void sym_name(u64, char*, int); void prof_dump(void);
 #endif
 // ---- smp.c ----
-enum { MAXCPU=32, IPI_SPUR=43, IPI_TLB=45, IPI_RUN=46, IPI_TICK=47 };   // Numbers of interrupts that no device uses here
-struct cpu { u64 kstack, user, id; struct task *cur, *idlet; struct mm *mm; volatile int flush, idle; u64 idle_top, ut, tick, armed; };   // entry.S uses the first two  cur: what runs on it  idlet: what runs when there is nothing  mm: the memory it sees  flush: it has to forget old addresses  idle: 1 it sleeps, 2 it waits awake  ut: ticks spent in programs  tick: when its next tick is due  armed: when its timer rings
+enum { MAXCPU=32, IPI_TLB=49, IPI_RUN=50, IPI_TICK=51, IPI_SPUR=63, VECS=64 };   // Numbers of interrupts after those of the devices (32-47). 39 and 47 also come when a device changed its mind
+struct cpu { u64 kstack, user, id, toff; struct task *cur, *idlet; struct mm *mm; volatile int flush, idle; u64 idle_top, ut, tick, armed; };   // entry.S uses the first two  toff: what to add to its counter to get that of the first core  cur: what runs on it  idlet: what runs when there is nothing  mm: the memory it sees  flush: it has to forget old addresses  idle: 1 it sleeps, 2 it waits awake  ut: ticks spent in programs  tick: when its next tick is due  armed: when its timer rings
 extern struct cpu cpus[MAXCPU]; extern int ncpu, cpu, smp_on; int klock(void); void kunlock(void); void krelax(void); int smp_irq(int vec); void smp_kick(struct task*); void smp_balance(void); int smp_shared(struct mm*); void smp_flush(struct mm*); u64 smp_rate(void); void core_tick(int on); void smp_first(void); void smp_start(void);
 void idle_main(void); void sched_idle(void); void finish_switch(void); void cpu_setup(int c); int lapic_on(int first); int lapic_x2(void); u32 lapic_r(int); void lapic_w(int, u32); u32 lapic_id(void); u32 lapic_timer(void); int acpi_cpus(u32*, int max); void fs_tick(int idle);
 // ---- shm.c ----

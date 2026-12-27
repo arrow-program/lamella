@@ -1,1 +1,1 @@
-Much smoother video. All processor cores and AVX are used. Starting on UEFI PCs, and SATA and NVMe disks. Files are saved on time on a busy PC.
+Fixes a freeze after a restart in VirtualBox with more than one core. From 0.8: much smoother video, all cores and AVX, UEFI, SATA and NVMe.

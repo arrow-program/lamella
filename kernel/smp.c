@@ -37,16 +37,20 @@ void smp_first(void){ idle_make(0); }
 
 // ---- Start of the other cores ----
 extern const u8 ap_code[],ap_end[]; static volatile int up;
+// The first core answers with its counter. The quickest of many answers tells how far apart the two are
+static volatile u32 ask,ans; static volatile u64 at; static void answer(void){ if(ask!=ans){ at=rdtsc_raw(); __asm__ volatile("mfence":::"memory"); ans=ask; } }
+static i64 apart(void){ u64 best=~0ULL; i64 r=0; for(int i=0;i<50;i++){ u64 a=rdtsc_raw(); u32 q=ans+1; __asm__ volatile("mfence":::"memory"); ask=q; while(ans!=q) __asm__ volatile("pause"); __asm__ volatile("lfence":::"memory"); u64 b=rdtsc_raw(); if(b-a<best) best=b-a,r=(i64)(at-(a+(b-a)/2)); } return r; }
+static void clock_same(int c){ i64 d=apart(),lim=tsc_khz(); if(d>lim||d<-lim){ wrmsr(0x10,rdtsc_raw()+d); d=apart(); } cpus[c].toff=d; }   // More than 1 ms: set the counter itself too, for programs that read it. What is left is added in rdtsc
 static void ap_main(void){
   int c=up; if(c<0) for(;;) __asm__ volatile("cli; hlt");   // It answered too late
-  cpus[c].id=c; cpu_setup(c); lapic_on(0); lapic_w(0x3e0,3); lapic_w(0x320,IPI_TICK); lapic_w(0x380,0); cpus[c].cur=cpus[c].idlet; __atomic_store_n(&up,-1,__ATOMIC_RELEASE);
+  cpus[c].id=c; cpu_setup(c); lapic_on(0); lapic_w(0x3e0,3); lapic_w(0x320,IPI_TICK); lapic_w(0x380,0); cpus[c].cur=cpus[c].idlet; clock_same(c); __atomic_store_n(&up,-1,__ATOMIC_RELEASE);
   while(!smp_on) __asm__ volatile("pause"); klock(); idle_main(); }
 void smp_start(void){
   u32 l[MAXCPU]; int n=acpi_cpus(l,MAXCPU); struct e { u64 base,len; u32 type,ext; } *e=P2V(0x6000); int low=0; for(u32 i=0;i<BOOT->ne820;i++) if(e[i].type==1&&e[i].base<=0x8000&&e[i].base+e[i].len>=0x9000) low=1; if(n<2||!low||tsc_khz()<1000||!lapic_on(1)) return;
   u32 my=lapic_id(); ids[0]=my; u64 t=now_ns(); lapic_w(0x3e0,3); if(!lapic_timer()){ lapic_w(0x320,0x10000|IPI_TICK); lapic_w(0x380,~0u); while(now_ns()-t<10000000); rate=(~0u-lapic_r(0x390))*100; lapic_w(0x380,0); } else rate=lapic_timer();
   memcpy(P2V(0x8000),ap_code,ap_end-ap_code); u64*arg=P2V(0x8ff0);   // At the end of the page: where its stack is, and where to go
   for(int i=0;i<n&&ncpu<MAXCPU;i++){ if(l[i]==my) continue; int c=ncpu; ids[c]=l[i]; if(!cpus[c].idlet) idle_make(c); arg[0]=cpus[c].idle_top; arg[1]=(u64)ap_main; up=c; __asm__ volatile("mfence":::"memory");
-    for(int k=0;k<3;k++){ u32 v=k?0x608:0x4500; if(lapic_x2()) wrmsr(0x830,(u64)l[i]<<32|v); else { lapic_w(0x310,l[i]<<24); lapic_w(0x300,v); } t=now_ns(); while(now_ns()-t<(k?k==1?1000000:200000000ULL:10000000)&&__atomic_load_n(&up,__ATOMIC_ACQUIRE)>=0) __asm__ volatile("pause"); if(up<0) break; }
+    for(int k=0;k<3;k++){ u32 v=k?0x608:0x4500; if(lapic_x2()) wrmsr(0x830,(u64)l[i]<<32|v); else { lapic_w(0x310,l[i]<<24); lapic_w(0x300,v); } t=now_ns(); while(now_ns()-t<(k?k==1?1000000:200000000ULL:10000000)&&__atomic_load_n(&up,__ATOMIC_ACQUIRE)>=0){ answer(); __asm__ volatile("pause"); } if(up<0) break; }
     if(up>=0){ kprintf("cpu: core %u does not answer\n",l[i]); up=-1; break; } ncpu++; }
   if(ncpu<2) return; if(!lapic_timer()) lapic_w(0x320,IPI_TICK); cpus[0].cur=current; cpus[0].mm=NULL; lk=1; owner=0; cpu=0; __asm__ volatile("mfence":::"memory"); smp_on=1; }
 // Real mode at 0x8000 up to 64-bit mode, with the tables of the kernel

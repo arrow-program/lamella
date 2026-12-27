@@ -1,6 +1,6 @@
 // Exceptions, interrupts, timer, clock, start
 #include "k.h"
-extern struct regs*fault; extern u64 isr_table[48]; extern char copy_user_insn[],copy_user_fail[]; i64 syscall(struct regs*);
+extern struct regs*fault; extern u64 isr_table[VECS]; extern char copy_user_insn[],copy_user_fail[]; i64 syscall(struct regs*);
 static u64 gdts[MAXCPU][7]; static const u64 gdt0[7]={0,0x00af9a000000ffffULL,0x00cf92000000ffffULL,0x00cff2000000ffffULL,0x00affa000000ffffULL,0,0};
 static struct { u16 lo,sel; u8 ist,type; u16 mid; u32 hi,z; } __attribute__((packed)) idt[256];
 static struct { u32 r; u64 rsp[3],r1,ist[7],r2; u16 r3,iomap; } __attribute__((packed)) tss[MAXCPU];
@@ -26,7 +26,7 @@ static void tables(int c){
   struct dtr d={sizeof idt-1,(u64)idt}; __asm__ volatile("lidt %0"::"m"(d)); }
 void cpu_setup(int c){ tables(c); cpu_msrs(c); fpu_init(); }
 void trap_init(void){
-  for(int i=0;i<48;i++){ u64 a=isr_table[i]; idt[i].lo=a; idt[i].mid=a>>16; idt[i].hi=a>>32; idt[i].sel=8; idt[i].type=i==3?0xee:0x8e; idt[i].ist=i==8?1:0; }
+  for(int i=0;i<VECS;i++){ u64 a=isr_table[i]; idt[i].lo=a; idt[i].mid=a>>16; idt[i].hi=a>>32; idt[i].sel=8; idt[i].type=i==3?0xee:0x8e; idt[i].ist=i==8?1:0; }
   tables(0);
   outb(0x20,0x11); outb(0xa0,0x11); outb(0x21,32); outb(0xa1,40); outb(0x21,4); outb(0xa1,2); outb(0x21,1); outb(0xa1,1); outb(0x21,0xe8); outb(0xa1,0xff);  // timer, kbd, COM1
   u32 dv=1193182/HZ; outb(0x43,0x34); outb(0x40,dv); outb(0x40,dv>>8);
@@ -139,7 +139,7 @@ void kmain(void){
   step(1,"K4 Disk"); sd_scan(); int disk=fs_boot_disk(); if(disk) boot_mark_on(); if(hda_secs) step_note("%u MB, %s",hda_secs/2048,disk_kind()); else step_note(BOOT->flags&BF_LIVE?"from the CD":"no disk"); step(1,"K5 System files"); fs_init(); step_note("%d files",fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0)); fs_built();
   if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // From now on only what is needed is read from the disk, so give back what was loaded for the start
   step(1,"K6 Your files"); fs_mount(); rand_mix(wall_ns()); { u64 t=0,f=fs_free(&t); if(t) step_note("%lu of %lu MB free",f/256,t/256); else step_note("not saved"); } step(1,"K7 Network card"); net_init(); step_note("%s",nic_name); if(nic_pci!=~0u) step_bg("K8 Network address"); if(usb_npci||usb2_n){ char b[64]; step(1,"K9 USB"); usb_start(b,64); step_note("%s",b); }
-  smp_first(); smp_start(); if(ncpu>1) kprintf("cpu: %d cores\n",ncpu);
+  smp_first(); smp_start(); if(ncpu>1){ i64 m=0; for(int i=1;i<ncpu;i++) { i64 d=cpus[i].toff; m=MAX(m,d<0?-d:d); } kprintf("cpu: %d cores, clocks within %lu us\n",ncpu,tsc_us(m)); }
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();
 }

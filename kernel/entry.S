@@ -116,7 +116,7 @@ isr\n:
     .quad isr\n
 .endm
 .set i, 0
-.rept 48
+.rept 64
     ISR %i
     .set i, i+1
 .endr
@@ -125,7 +125,7 @@ isr\n:
 .balign 8
 isr_table:
 .set i, 0
-.rept 48
+.rept 64
     ISRP %i
     .set i, i+1
 .endr

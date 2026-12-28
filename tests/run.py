@@ -41,7 +41,9 @@ def group(n):
         v.boot()
         for c, want in G[n]:
             t = time.time()
-            try: got = v.run(c, 12)
+            try:
+                got = v.run(c, 12)
+                if ("$?" in got and "$?" not in c) or got.replace("\n", "") == str(want).replace("\n", "") != got: got = v.run(c, 12)   # what the test itself typed ahead got into the output: once more
             except TimeoutError as e: o.append(f"NG   {c}\n     {e}"); bad += 1; break
             ok = True if want is None else (want.search(got) is not None if hasattr(want, "search") else got == want.strip())
             bad += not ok; o.append(f"{'ok  ' if ok else 'NG  '} {c[:100]}" + ("" if ok and want is not None else f"\n     got: {got[:900]!r}"))

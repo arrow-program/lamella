@@ -66,7 +66,7 @@ int sd_flush_end(int u){ struct sd*s=&sd[u]; return !s->nvme?ah_end(s):s->c->wc?
 static int flush1(struct sd*s){ int u=s-sd,e=sd_flush_go(u); return e?e:sd_flush_end(u); }
 int sd_rw(int u,u32 lba,void*buf,u32 n,int wr){
   if(u>=sd_n) return -ENXIO; struct sd*s=&sd[u]; u8*b=buf; static u8*bounce; if(lba>=s->secs||n>s->secs-lba) return -EIO; if(!bounce&&!(bounce=kmalloc(4096))) return -ENOMEM;
-  while(n){ int odd=((u64)b&3)||(u64)b<PHYS||(u64)b>=KBASE; u32 k=MIN(n,odd?8:s->nvme?(u32)s->c->max:128); u8*t=odd?bounce:b; if(odd&&wr) memcpy(t,b,k*512); int e=-EIO; for(int i=0;i<2&&e;i++){ e=s->nvme?nv_rw(s,lba,V2P(t),k,wr):ah_cmd(s,wr?0x35:0x25,lba,k,V2P(t),k*512,wr); if(e&&s->nvme) nv_on(s->c); } if(e) return e; if(odd&&!wr) memcpy(b,t,k*512); lba+=k; b+=k*512; n-=k; }
+  while(n){ int odd=((u64)b&3)||(u64)b<PHYS||(u64)b>=VMAP; u32 k=MIN(n,odd?8:s->nvme?(u32)s->c->max:128); u8*t=odd?bounce:b; if(odd&&wr) memcpy(t,b,k*512); int e=-EIO; for(int i=0;i<2&&e;i++){ e=s->nvme?nv_rw(s,lba,V2P(t),k,wr):ah_cmd(s,wr?0x35:0x25,lba,k,V2P(t),k*512,wr); if(e&&s->nvme) nv_on(s->c); } if(e) return e; if(odd&&!wr) memcpy(b,t,k*512); lba+=k; b+=k*512; n-=k; }
   return wr==1?flush1(s):0; }
 const char*sd_kind(int u){ return u<sd_n&&sd[u].nvme?"NVMe":"SATA"; }
 u32 sd_size(int u){ return u<sd_n?sd[u].secs:0; }

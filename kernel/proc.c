@@ -14,7 +14,7 @@ void sched_init(void){
   cpus[0].cur=current; cpu_msrs(0);
 }
 struct task *find_task(int pid){ for(struct task*t=tasks;t;t=t->next) if(t->pid==pid) return t; return NULL; }
-static void rq_del(struct task*t); static void task_free(struct task*t){ for(struct task**p=&tasks;*p;p=&(*p)->next) if(*p==t){ *p=t->next; break; } rq_del(t); free_pages(V2P(t->kstack)); kfree(t); }
+static void rq_del(struct task*t); static void task_free(struct task*t){ for(struct task**p=&tasks;*p;p=&(*p)->next) if(*p==t){ *p=t->next; break; } rq_del(t); kfree((void*)t->kstack); kfree(t); }
 void finish_switch(void){ if(reap&&reap!=current){ struct task*t=reap; reap=NULL; task_free(t); } }
 // Run what was just woken (hot) first. After using a whole tick it is normal again, and at every tick (sched_fair) all are treated the same, so nothing else ever stops
 // The list of those that can run. Someone who stopped running may still be in it, and is taken out when it is seen
@@ -64,7 +64,7 @@ void send_sig(struct task*t,int s){
   u64 h=t->sig->a[s].handler; if(s!=SIGKILL&&s!=SIGSTOP){ if((h==1||(h==0&&dfl_ignore(s)))&&!(t->blocked&SIGBIT(s))) return; if(t==init_task&&h==0) return; }
   t->pending|=SIGBIT(s); if(t->state==SLEEP&&(s==SIGKILL||!(t->blocked&SIGBIT(s)))) up(t); else if(t->on&&t!=current) smp_kick(t);
 }
-static void send_proc(struct task*l,int s){ // To a thread of the group that can take it
+void send_proc(struct task*l,int s){ // To a thread of the group that can take it
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE&&!(t->blocked&SIGBIT(s))){ send_sig(t,s); return; }
   for(struct task*t=tasks;t;t=t->next) if(t->tgid==l->tgid&&t->state!=ZOMBIE){ send_sig(t,s); return; }
 }
@@ -164,12 +164,12 @@ i64 do_wait(int pid,u64 us,int opt,u64 ru){
 
 // ---- fork / clone ----
 i64 do_clone(struct regs*r,u64 fl,u64 stack,u64 ptid,u64 ctid,u64 tls){
-  struct task*p=current,*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; u64 k=alloc_pages(KSTK); if(!k){ kfree(t); return -EAGAIN; }
+  struct task*p=current,*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; void*k=kbig(PGSZ<<KSTK); if(!k){ kfree(t); return -EAGAIN; }
   fpu_save(FPU(p)); *t=*p; memcpy(FPU(t),FPU(p),fpu_n);
-  t->next=NULL; t->kstack=(u64)P2V(k); t->pid=next_pid++; t->pending=0; t->chan=NULL; t->alarm=0; t->utime=t->stime=t->cutime=0; t->start=ticks; t->killed=0; t->in_group_exit=0; t->clear_tid=0; t->has_saved=0; t->vforked=0; t->stopsig=0; t->on=0; t->rq=0; t->keys=0; t->wns=0;
-  if(fl&0x100){ t->mm=p->mm; t->mm->refs++; } else { t->mm=mm_fork(p->mm); if(!t->mm){ free_pages(k); kfree(t); return -ENOMEM; } }
-  if(fl&0x400){ t->files->refs++; } else { struct files*f=files_new(p->files); if(!f){ mm_put(t->mm); free_pages(k); kfree(t); return -ENOMEM; } t->files=f; }
-  if(fl&0x800) t->sig->refs++; else { struct sighand*s=kmalloc(sizeof*s); if(!s) panic("clone: out of memory"); *s=*p->sig; s->refs=1; t->sig=s; }
+  t->next=NULL; t->kstack=(u64)k; t->pid=next_pid++; t->pending=0; t->chan=NULL; t->alarm=0; t->utime=t->stime=t->cutime=0; t->start=ticks; t->killed=0; t->in_group_exit=0; t->clear_tid=0; t->has_saved=0; t->vforked=0; t->stopsig=0; t->on=0; t->rq=0; t->keys=0; t->wns=0;
+  if(fl&0x100){ t->mm=p->mm; t->mm->refs++; } else { t->mm=mm_fork(p->mm); if(!t->mm){ kfree(k); kfree(t); return -ENOMEM; } }
+  if(fl&0x400){ t->files->refs++; } else { struct files*f=files_new(p->files); if(!f){ mm_put(t->mm); kfree(k); kfree(t); return -ENOMEM; } t->files=f; }
+  if(fl&0x800) t->sig->refs++; else { struct sighand*s=kmalloc(sizeof*s); if(!s){ files_put(t->files); mm_put(t->mm); kfree(k); kfree(t); return -ENOMEM; } *s=*p->sig; s->refs=1; t->sig=s; }
   if(fl&0x10000){ t->tgid=p->tgid; t->leader=p->leader; t->leader->live++; t->live=0; } else { t->tgid=t->pid; t->leader=t; t->parent=p->leader; t->live=1; }
   if(!(fl&0x100)||(fl&0x4000)){} else t->alt_size=0;
   if(fl&0x80000) t->fs=tls; if(fl&0x100000) copy_to_user(ptid,&t->pid,4); if(fl&0x200000) t->clear_tid=ctid;
@@ -186,6 +186,7 @@ struct ehdr { u8 id[16]; u16 type,mach; u32 ver; u64 entry,phoff,shoff; u32 flag
 struct phdr { u32 type,flags; u64 off,va,pa,filesz,memsz,align; };
 #define ARGMAX (128*1024)
 struct args { char*b; int n,argc,envc; };
+
 static int arg_user(struct args*a,u64 v,int*cnt){ for(;v;v+=8){ u64 p; if(copy_from_user(&p,v,8)) return -EFAULT; if(!p) break; i64 l=str_from_user(a->b+a->n,p,ARGMAX-a->n); if(l<0) return l==-ENAMETOOLONG?-E2BIG:l; a->n+=l+1; ++*cnt; } return 0; }
 static int arg_prepend(struct args*a,const char*s){ int l=strlen(s)+1; if(a->n+l>ARGMAX) return -E2BIG; memmove(a->b+l,a->b,a->n); memcpy(a->b,s,l); a->n+=l; a->argc++; return 0; }
 static int arg_shift(struct args*a){ if(!a->argc) return 0; int l=strlen(a->b)+1; memmove(a->b,a->b+l,a->n-l); a->n-=l; a->argc--; return 0; }
@@ -205,7 +206,7 @@ static i64 load_elf(struct mm*m,struct inode*i,struct ehdr*h,u64 want,u64*phva,u
   if(endp) *endp=hi+bias; return bias;
 }
 i64 do_execve(struct regs*r,const char*upath,u64 uav,u64 uev){
-  struct args a={kmalloc(ARGMAX),0,0,0}; char path[512],interp[256]; struct inode*i=NULL,*li=NULL; struct mm*m=NULL; int e; if(!a.b) return -ENOMEM; if(strlen(upath)>=512){ e=-ENAMETOOLONG; goto fail; } strcpy(path,upath);
+  struct args a={kbig(ARGMAX),0,0,0}; char path[512],interp[256]; struct inode*i=NULL,*li=NULL; struct mm*m=NULL; int e; if(!a.b) return -ENOMEM; if(strlen(upath)>=512){ e=-ENAMETOOLONG; goto fail; } strcpy(path,upath);
   if((e=arg_user(&a,uav,&a.argc))||(e=arg_user(&a,uev,&a.envc))) goto fail; if(!a.argc) arg_prepend(&a,path);
   struct ehdr h; int depth=0;
 again:
@@ -242,7 +243,7 @@ again:
   else { char t[512]; int n=inode_path(current->files->cwd,t,256); if(n<=0) n=1; char*q=path; while(q[0]=='.'&&q[1]=='/') q+=2; if(n>2) t[n-1]='/',t[n]=0; ksnprintf(current->exe,sizeof current->exe,"%s%s",t,q); } char*bn=path; for(char*c=path;*c;c++) if(*c=='/') bn=c+1; if(!strcmp(bn,"winrun")&&a.argc>1){ char*c=a.b+strlen(a.b)+1; bn=c; for(;*c;c++) if(*c=='/') bn=c+1; } ksnprintf(current->name,16,"%s",bn);
   int al=0; s=a.b; for(int k=0;k<a.argc;k++) al+=strlen(a.b+al)+1; current->cmdlen=MIN(al,255); memcpy(current->cmd,a.b,current->cmdlen); current->cmd[255]=0;
   for(int k=0;k<current->files->n;k++) if(current->files->fd[k]&&current->files->cloexec[k]){ struct file*f=current->files->fd[k]; current->files->fd[k]=NULL; current->files->cloexec[k]=0; file_put(f); }
-  if(current->sig->refs>1){ struct sighand*n=kmalloc(sizeof*n); *n=*current->sig; n->refs=1; current->sig->refs--; current->sig=n; }
+  if(current->sig->refs>1){ struct sighand*n=NULL; for(int k=0;k<8&&!(n=kmalloc(sizeof*n));k++) mm_swap(1); if(!n) panic("exec: out of memory"); *n=*current->sig; n->refs=1; current->sig->refs--; current->sig=n; }
   for(int k=1;k<65;k++) if(current->sig->a[k].handler!=1) memset(&current->sig->a[k],0,sizeof(struct sigact)); current->alt_size=0; current->fs=current->gs=0; wrmsr(MSR_FS,0); wrmsr(MSR_GS,0);
   fpu_reset();
   memset(r,0,sizeof*r); r->rip=start; r->cs=0x23; r->ss=0x1b; r->rflags=0x202; r->rsp=sp; kfree(a.b); iput(i); iput(li); return 0;

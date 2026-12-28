@@ -102,7 +102,7 @@ static i64 mremap_(u64 a,u64 ol,u64 nl,int fl,u64 to){
   if(nl<=ol&&!(fl&2)){ if(nl<ol) mm_unmap(m,a+nl,a+ol); return a; } if(v->ino) return -ENOMEM; int pr=v->prot,ff=v->flags;
   if(!(fl&2)&&mm_map(m,a+ol,nl-ol,pr,ff|MAP_NOREPLACE,NULL,0,0)>=0) return a;
   if(!(fl&1)) return -ENOMEM; i64 n=mm_map(m,(fl&2)?to:0,nl,PROT_R|PROT_W,ff|((fl&2)?MAP_FIXED:0),NULL,0,0); if(n<0) return n;
-  u8*b=kmalloc(4096); for(u64 o=0;o<MIN(ol,nl);o+=PGSZ) if(mm_phys(m,a+o)){ if(copy_from_user(b,a+o,PGSZ)||copy_to_user(n+o,b,PGSZ)){ kfree(b); return -EFAULT; } } kfree(b);
+  u8*b=kmalloc(4096); for(u64 o=0;o<MIN(ol,nl);o+=PGSZ) if(mm_there(m,a+o)){ if(copy_from_user(b,a+o,PGSZ)||copy_to_user(n+o,b,PGSZ)){ kfree(b); return -EFAULT; } } kfree(b);
   mm_unmap(m,a,a+ol); mm_protect(m,n,n+nl,pr); return n;
 }
 i64 do_futex(u64 u,int op,u32 v,u64 ts,u32 v3){
@@ -218,7 +218,7 @@ i64 syscall(struct regs*r){
   case 96: { u64 w=wall_ns(),t[2]={w/1000000000,w%1000000000/1000}; return A0?copy_to_user(A0,t,16):0; }
   case 97: case 302: { u64 v[2]; int k=r->rax==97?A0:A1; u64 o=r->rax==97?A1:A3; v[0]=v[1]=k==3?0x800000:k==7?NFD:~0ULL; return o?copy_to_user(o,v,16):0; } case 160: return 0;
   case 98: { u64 z[18]={0}; z[0]=current->utime/HZ; z[1]=current->utime%HZ*10000; return copy_to_user(A1,z,sizeof z); }
-  case 99: { struct { u64 up,l[3],tot,fr,sh,bu,st,sf; u16 pr,pad; u32 p2; u64 th,fh; u32 unit; } s; memset(&s,0,sizeof s); s.up=now_ns()/1000000000; s.tot=total_pages_count*4096; s.fr=free_pages_count*4096; s.unit=1; for(struct task*t=tasks;t;t=t->next) s.pr++; return copy_to_user(A0,&s,112); }
+  case 99: { struct { u64 up,l[3],tot,fr,sh,bu,st,sf; u16 pr,pad; u32 p2; u64 th,fh; u32 unit; } s; memset(&s,0,sizeof s); s.up=now_ns()/1000000000; s.tot=total_pages_count*4096; s.fr=free_pages_count*4096; s.unit=1; u64 w[5]; swap_info(w); s.st=w[0]*4096; s.sf=(w[0]-w[1])*4096; for(struct task*t=tasks;t;t=t->next) s.pr++; return copy_to_user(A0,&s,112); }
   case 100: { u64 t[4]={current->utime,current->stime,current->leader->cutime,0}; return A0&&copy_to_user(A0,t,32)?-EFAULT:(i64)ticks; }
   case 102: case 104: case 107: case 108: case 105: case 106: case 113: case 114: case 115: case 116: case 117: case 118: case 119: case 120: case 122: case 123: return ids(r);
   case 109: return setpgid_(A0,A1); case 110: return current->leader->parent?current->leader->parent->pid:0; case 111: return current->leader->pgid; case 121: case 124: { struct task*t=A0?find_task(A0):current; return !t?-ESRCH:r->rax==121?t->leader->pgid:t->leader->sid; }
@@ -231,7 +231,7 @@ i64 syscall(struct regs*r){
   case 130: { u64 v; if(copy_from_user(&v,A0,8)) return -EFAULT; tmpmask(A0); for(;;) if(sleep_on(&v,0)==-EINTR) return -EINTR; }
   case 131: { if(A1){ u64 v[3]={current->alt_sp,current->alt_size?0:2,current->alt_size}; if(copy_to_user(A1,v,24)) return -EFAULT; } if(A0){ u64 v[3]; if(copy_from_user(v,A0,24)) return -EFAULT; if((int)v[1]&2) current->alt_size=0; else current->alt_sp=v[0],current->alt_size=v[2]; } return 0; }
   case 137: case 138: { u64 tot=total_pages_count,fr=fs_free(&tot); if(tot==total_pages_count) fr=free_pages_count; u64 s[15]={0x4c414d46,4096,tot,fr,fr,1000000,1000000,0,255,4096}; return copy_to_user(A1,s,120); }
-  case 27: { u8 one[64]; memset(one,1,64); u64 n=(A1+4095)>>12; if(A0&4095) return -EINVAL; for(u64 i=0;i<n;i+=64) if(copy_to_user(A2+i,one,MIN(64,n-i))) return -EFAULT; return 0; }   // mincore: nothing is ever moved out of memory
+  case 27: { u8 one[64]; memset(one,1,64); u64 n=(A1+4095)>>12; if(A0&4095) return -EINVAL; for(u64 i=0;i<n;i+=64) if(copy_to_user(A2+i,one,MIN(64,n-i))) return -EFAULT; return 0; }   // mincore: says that everything is there
   case 142: case 144: case 145: return 0; case 143: { int z=0; return copy_to_user(A1,&z,4)?-EFAULT:0; } case 146: return A0==1||A0==2?99:0; case 147: return A0==1||A0==2;   // Scheduling classes: only the usual one
   case 157: if(A0==38&&A1==1){ current->nnp=1; return 0; } if(A0==39) return current->nnp; if(A0==15){ char n[16]; if(str_from_user(n,A1,16)<0) n[15]=0; memcpy(current->name,n,16); return 0; } if(A0==16) return copy_to_user(A1,current->name,16); return A0==38||A0==4||A0==1?0:-EINVAL;
   case 158: switch(A0){ case 0x1001: if(A1>=UTOP) return -EPERM; current->gs=A1; wrmsr(MSR_GS,A1); return 0; case 0x1002: if(A1>=UTOP) return -EPERM; current->fs=A1; wrmsr(MSR_FS,A1); return 0; case 0x1003: return copy_to_user(A1,&current->fs,8); case 0x1004: return copy_to_user(A1,&current->gs,8); } return -EINVAL;

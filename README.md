@@ -89,6 +89,7 @@ If the power goes out, you get back the state of the last save. To save right no
 
 - System files stay read-only as they came. Only your changes are kept, in another place, and laid on top. So you can always go back.
 - Files are read from the disk only as far as they are used, and are given back when memory runs low.
+- When that is not enough, memory that programs did not use for a while is pressed together and kept in memory. What does not get smaller goes to free places on the disk, encrypted with a key that is gone at power off. This happens by itself and needs no partition. `free` shows it as Swap. It does not make anything faster: it keeps programs from ending when memory runs out. If the disk is full too, the program that uses the most memory is ended, and nothing else.
 - The `/home` of 0.3 and older moves to the new format once the first start after the update has finished. If you go back to 0.3, its own `/home` is still there.
 - On the PC side, `python tools/lamfs.py` checks a disk and takes files out of it.
 
@@ -131,7 +132,7 @@ apt install chromium
 
 Then choose Chromium Web Browser from the menu at the bottom left, or type `chromium https://example.com` in the terminal.
 
-- You need: a disk of 4 GB or more (Chromium and what it needs take about 1 GB) and 2 GB of memory, better 3 GB or more. In VirtualBox the window opens in about 2 seconds and a page of Wikipedia is there after about 6.
+- You need: a disk of 4 GB or more (Chromium and what it needs take about 1 GB) and 2 GB of memory, better 3 GB or more. (One page of Wikipedia was also shown with 256 MB, but that leaves no room for more.) In VirtualBox the window opens in about 2 seconds and a page of Wikipedia is there after about 6.
 - **The sandbox of Chromium is off** (`--no-sandbox`), because Lamella does not have namespaces yet. If a page attacks a hole in the browser, nothing stops it from reaching your files. Open only sites that you trust, and do not use it for banking.
 - There is no sound yet, the pointer is always an arrow, Japanese cannot be typed (but it is shown: a Japanese font is installed together with the browser), and the clipboard is not shared with Lamella's own apps.
 - Google Chrome from its .deb should start in the same way (`google-chrome-stable`), but this has not been tested.
@@ -229,6 +230,7 @@ winrun (translates Win32)       |                    |
 |---|---|
 | `boot/` | Boot loaders: for BIOS (2 stages) and for UEFI (`efi.c`). They decide which of the two systems to use |
 | `kernel/mm.c` | Physical memory, paging, copy on write |
+| `kernel/swap.c` | Pressing unused memory together, and moving it to the disk |
 | `kernel/proc.c` | Scheduler, fork / exec / wait, signals, threads |
 | `kernel/fs.c` | File tree in memory, `/proc`, pipes |
 | `kernel/disk.c` | Saving to the disk, and reading only what is used |
@@ -273,6 +275,7 @@ python tests/usb.py                               # USB keyboards, mice and tabl
 python tests/cards.py                             # the same picture on every graphics card
 python tests/ide.py                               # disks and CDs in every place
 python tests/smp.py                               # several processor cores, AVX, shared memory (needs --test)
+python tests/swap.py                              # more memory in use than there is, full disk, power loss meanwhile (needs --test. Add tcg on a PC without WHPX)
 python tests/uefi.py                              # UEFI, SATA, NVMe, more than one disk, PCs without the old timer (needs the ISO)
 python tests/utm.py                               # every graphics card
 python tests/vbox.py                              # start, screen and saving in VirtualBox

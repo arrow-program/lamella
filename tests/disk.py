@@ -135,7 +135,7 @@ def big():
     """Files larger than memory"""
     b = Box("Files larger than memory (150MB with 64MB)", size=400); v = b.up(); s = b.state(); b.ok("uses the whole disk", int(s["total"]) > 360 * 1024, s["total"])
     r = v.run("time seq 1 20000000 > /home/big; ls -l /home/big", 60); b.ok("write", "168888897" in r, r.replace("\n", " | ")); b.ok("read", v.run("time sha256sum /home/big", 60).startswith(h := hashlib.sha256(b"".join(b"%d\n" % x for x in range(1, 20000001))).hexdigest())); b.ok("keeps running", v.run("echo ok") == "ok", v.run("free").split("\n")[-1])
-    v.run("cp /home/big /tmp/b2 && cmp /home/big /tmp/b2 && rm /tmp/b2", 60); b.halt(); v = b.up(); b.ok("the same after a restart", v.run("sha256sum /home/big", 60).startswith(h)); v.run("rm /home/big; sync; sync; sync"); s = b.state(); b.ok("space returns after deleting", int(s["free"]) > 370000, s["free"]); return b
+    b.ok("a copy is the same", v.run("cp /home/big /tmp/b2 && cmp /home/big /tmp/b2 && rm /tmp/b2 && echo same", 60) == "same"); b.halt(); v = b.up(); b.ok("the same after a restart", v.run("sha256sum /home/big", 60).startswith(h)); v.run("rm /home/big; sync; sync; sync"); s = b.state(); b.ok("space returns after deleting", int(s["free"]) > 370000, s["free"]); return b
 
 def full():
     b = Box("When the disk is full"); v = b.up(); v.run("echo keep > /home/k; sync"); r = v.run("seq 1 9000000 > /home/f; echo $?; ls -l /home/f", 60); b.ok("writes are refused", "space" in r.lower(), r.replace("\n", " | ")[:160])

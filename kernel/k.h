@@ -6,6 +6,7 @@ typedef signed char i8; typedef short i16; typedef int i32; typedef long long i6
 #define PGSZ 4096ULL
 #define PHYS 0xffff800000000000ULL
 #define KBASE 0xffffffff80000000ULL
+#define VMAP 0xffffc00000000000ULL   // kbig
 #define P2V(p) ((void*)((u64)(p) + PHYS))
 #define V2P(v) ((u64)(v) - PHYS)
 #define UTOP 0x800000000000ULL
@@ -51,9 +52,15 @@ int strncmp(const char*,const char*,u64); char *strstr(const char*,const char*);
 int vfmt(char*, int, const char*, __builtin_va_list); int ksnprintf(char*,int,const char*,...); void kprintf(const char*,...); void panic(const char*,...);
 
 // ---- mm.c ----
-struct page { u32 ref; u8 order, free, slab, priv; };   // priv: has been shown to a program directly, with the promise to copy on write
+struct page { u32 ref; u8 order, free, slab, priv; };   // priv: has been shown to a program directly, with the promise to copy on write. 2: there is a copy in kernel/swap.c, tell it before writing (swap_untie)
 extern struct page *pages; extern u64 npages, free_pages_count, total_pages_count;
 void mm_init(void);
+// kernel/swap.c
+void *kbig(u64 n); void vmap_init(void); void swap_init(void); u32 swap_put(const void *page); void swap_write(void *const *page, u32 *num, u32 n); int swap_get(u32 i, void *page, int more); void swap_hold(u32 i); u32 swap_twin(u64 pa); void swap_tie(u32 i, u64 pa); void swap_untie(u64 pa); u64 swap_page(u32 i); void swap_drop(u32 i); void swap_info(u64 *five); void chacha(const u32 *key, u64 num, void*, u64 n);
+u32 fs_swap_new(u32 want, u32 *got); void fs_swap_free(u32 blk); u32 fs_swap_ahead(u32 blk, u32 n); int fs_swap_rw(u32 blk, void*, u32 n, int write); u64 fs_swap_room(void);
+#define LOW_MEM MIN(total_pages_count/32,8192)   // With fewer free pages than this (at most 32 MB), start putting things away
+#define KEPT MAX(LOW_MEM/8,64)
+int mm_swap(int hard); static inline int mem_low(void){ extern u64 free_pages_count, total_pages_count; return free_pages_count<LOW_MEM; }
 u64 alloc_pages(int order); u64 alloc_range(u64 n); void free_range(u64 p, u64 n);            // Physical address (0 = out of memory). Filled with zeros
 void free_pages(u64 phys);
 #define alloc_page() alloc_pages(0)
@@ -64,12 +71,12 @@ void *kmalloc(u64); void kfree(void*);
 struct inode;
 struct vma { u64 start,end; int prot,flags; struct inode *ino; u64 off, fend; struct vma *next; };
 struct mm { u64 cr3; int refs; struct vma *vmas, *hint; u64 brk0, brk, rss; };   // hint: the area found last  rss: how many pages it has
-enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000, MAP_RO=1<<30 };   // MAP_RO: shared, from a file opened only for reading. It never becomes writable
+enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000, MAP_NORESERVE=0x4000, MAP_RO=1<<30 };   // MAP_RO: shared, from a file opened only for reading. It never becomes writable
 struct mm *mm_new(void); struct mm *mm_fork(struct mm*); void mm_put(struct mm*); void mm_switch(struct mm*);
 i64 mm_map(struct mm*, u64 addr, u64 len, int prot, int flags, struct inode*, u64 off, u64 fend);
 int mm_unmap(struct mm*, u64 s, u64 e); int mm_protect(struct mm*, u64 s, u64 e, int prot);
-struct vma *mm_find(struct mm*, u64 a); int mm_fault(struct mm*, u64 va, int write, int exec);
-u64 mm_phys(struct mm*, u64 va); void mm_zap(struct mm*, u64 s, u64 e);
+struct vma *mm_find(struct mm*, u64 a); int mm_fault(struct mm*, u64 va, int write, int exec, int last);
+int mm_there(struct mm*, u64 va); int mm_full(void); u64 mm_phys(struct mm*, u64 va); void mm_zap(struct mm*, u64 s, u64 e);
 int copy_from_user(void*, u64, u64); int copy_to_user(u64, const void*, u64); i64 str_from_user(char*, u64, u64 max);
 int zero_user(u64, u64);
 
@@ -131,7 +138,7 @@ static inline u64 poll_key(const void*p){ return 1ULL<<((u64)p*0x9e3779b97f4a7c1
 i64 do_clone(struct regs*, u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls); void do_exit(int code) __attribute__((noreturn));
 void do_exit_group(int code) __attribute__((noreturn)); i64 do_wait(int pid, u64 ustat, int opt, u64 ru);
 i64 do_execve(struct regs*, const char *path, u64 uargv, u64 uenvp); void start_init(void);
-void send_sig(struct task*, int); int kill_group(int pgid, int sig); void force_sig(int); int sig_pending(void); void sig_deliver(struct regs*, int in_syscall);
+void send_sig(struct task*, int); void send_proc(struct task*, int); int kill_group(int pgid, int sig); void force_sig(int); int sig_pending(void); void sig_deliver(struct regs*, int in_syscall);
 i64 sig_return(struct regs*); struct task *find_task(int); i64 do_kill(int,int); i64 do_futex(u64,int,u32,u64,u32); void set_fault_addr(u64);
 u64 now_ns(void); u64 wall_ns(void); void time_init(void);
 

@@ -23,8 +23,8 @@ void smp_kick(struct task*t){
 void smp_balance(void){ if(ncpu<2) return; int n=0; for(int i=0;i<nrun;i++) n+=cpus[i].idle!=0; for(struct task*t=tasks;t&&n;t=t->next) if(t->state==RUN&&!t->on) smp_kick(t),n--; }
 // Every core that uses this memory forgets the addresses it remembers. Until this returns, pages that were taken away must not be given to others
 int smp_shared(struct mm*m){ if(ncpu<2) return 0; for(int i=0;i<ncpu;i++) if(i!=cpu&&cpus[i].mm==m) return 1; return 0; }
-void smp_flush(struct mm*m){
-  if(ncpu<2) return; int n=0; for(int i=0;i<ncpu;i++) if(i!=cpu&&cpus[i].mm==m){ cpus[i].flush=1; n++; } if(!n) return; __asm__ volatile("mfence":::"memory"); for(int i=0;i<ncpu;i++) if(i!=cpu&&cpus[i].flush) ipi(i,IPI_TLB);
+void smp_flush(struct mm*m){   // NULL: every core
+  if(ncpu<2) return; int n=0; for(int i=0;i<ncpu;i++) if(i!=cpu&&(!m||cpus[i].mm==m)){ cpus[i].flush=1; n++; } if(!n) return; __asm__ volatile("mfence":::"memory"); for(int i=0;i<ncpu;i++) if(i!=cpu&&cpus[i].flush) ipi(i,IPI_TLB);
   for(int i=0;i<ncpu;i++) if(i!=cpu) while(cpus[i].flush) __asm__ volatile("pause"); }
 
 // ---- When there is nothing to do ----

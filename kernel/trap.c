@@ -109,7 +109,8 @@ static void trap_(struct regs*r){
   }
   u64 cr2; __asm__ volatile("mov %%cr2,%0":"=r"(cr2));
   if(r->vec==14){
-    if(cr2<UTOP&&current&&current->mm&&(u||INCOPY(r))){ if(!mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16))){ if(u) sig_deliver(r,0); return; } }
+    if(cr2<UTOP&&current&&current->mm&&(u||INCOPY(r))){ if(mem_low()) mm_swap(0); int e=mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16),0); if(e==-ENOMEM){ if(!mm_swap(1)) e=mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16),0); if(e==-ENOMEM){ int me=mm_full(); if(u){ if(!me) schedule(); e=0; } else e=me?-ENOMEM:mm_fault(current->mm,cr2,!!(r->err&2),!!(r->err&16),1); } }   // A program tries again by itself. Inside the kernel, take from what is kept back
+      if(!e){ if(u) sig_deliver(r,0); return; } }
     if(!u&&INCOPY(r)){ r->rip=(u64)copy_user_fail; return; }
   }
   if(!u&&r->vec==13&&INCOPY(r)){ r->rip=(u64)copy_user_fail; return; }
@@ -129,7 +130,8 @@ void syscall_trap(struct regs*r){
   u32 n=trn++; struct tr*t=&trs[n%16384]; int nr=r->rax; *t=(struct tr){current->pid,nr,{r->rdi,r->rsi,r->rdx,r->r10,r->r8},-9999,{0}}; int p=nr==2||nr==4||nr==6||nr==21||nr==59||nr==89||nr==87||nr==80; int q=nr==257||nr==262||nr==267||nr==269||nr==439||nr==1; if(p||q){ if(copy_from_user(t->s,p?r->rdi:r->rsi,47)) t->s[0]=0; if(nr==1&&r->rdx<47) t->s[r->rdx]=0; }
   r->rax=syscall(r); if(t->pid==current->pid&&t->nr==nr) t->r=r->rax; sig_deliver(r,1); }
 #else
-void syscall_trap(struct regs*r){ if(clock_fast(r)) return; klock(); r->rax=syscall(r); while(current->state==STOPPED) schedule(); sig_deliver(r,1); kunlock(); }
+void syscall_trap(struct regs*r){ if(clock_fast(r)) return; klock(); u64 nr=r->rax; i64 e=syscall(r); for(int k=0;k<4&&(nr>=56&&nr<=59?e==-ENOMEM||e==-EAGAIN:e==-ENOMEM&&mem_low());k++){ mm_swap(1); r->rax=nr; e=syscall(r); } r->rax=e; if(mem_low()) mm_swap(0);   // Make room and try again
+  while(current->state==STOPPED) schedule(); sig_deliver(r,1); kunlock(); }
 #endif
 
 void kmain(void){
@@ -138,7 +140,7 @@ void kmain(void){
   kprintf("\x1b[1;36mLamella\x1b[0m %s (x86_64)  memory: %lu MB free\n",VERSION,free_pages_count/256);
   step(1,"K4 Disk"); sd_scan(); int disk=fs_boot_disk(); if(disk) boot_mark_on(); if(hda_secs) step_note("%u MB, %s",hda_secs/2048,disk_kind()); else step_note(BOOT->flags&BF_LIVE?"from the CD":"no disk"); step(1,"K5 System files"); fs_init(); step_note("%d files",fs_load_tar(P2V(BOOT->initrd),BOOT->initrd_size,disk?BOOT->slot_lba[BOOT->slot]+1+BOOTHDR->ksecs:0)); fs_built();
   if(disk) for(u64 p=BOOT->initrd;p<PGUP(BOOT->initrd+BOOT->initrd_size);p+=PGSZ){ total_pages_count++; free_pages(p); }   // From now on only what is needed is read from the disk, so give back what was loaded for the start
-  step(1,"K6 Your files"); fs_mount(); rand_mix(wall_ns()); { u64 t=0,f=fs_free(&t); if(t) step_note("%lu of %lu MB free",f/256,t/256); else step_note("not saved"); } step(1,"K7 Network card"); net_init(); step_note("%s",nic_name); if(nic_pci!=~0u) step_bg("K8 Network address"); if(usb_npci||usb2_n){ char b[64]; step(1,"K9 USB"); usb_start(b,64); step_note("%s",b); }
+  step(1,"K6 Your files"); fs_mount(); vmap_init(); swap_init(); rand_mix(wall_ns()); { u64 t=0,f=fs_free(&t); if(t) step_note("%lu of %lu MB free",f/256,t/256); else step_note("not saved"); } step(1,"K7 Network card"); net_init(); step_note("%s",nic_name); if(nic_pci!=~0u) step_bg("K8 Network address"); if(usb_npci||usb2_n){ char b[64]; step(1,"K9 USB"); usb_start(b,64); step_note("%s",b); }
   smp_first(); smp_start(); if(ncpu>1){ i64 m=0; for(int i=1;i<ncpu;i++) { i64 d=cpus[i].toff; m=MAX(m,d<0?-d:d); } kprintf("cpu: %d cores, clocks within %lu us\n",ncpu,tsc_us(m)); }
   ((u64*)P2V(0x70000))[0]=0; setcr3(0x70000);
   start_init();

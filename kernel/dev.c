@@ -105,7 +105,7 @@ void serial_irq(void){ while(inb(COM+5)&1) tty_input(inb(COM)); }
 struct tty*tty_of(struct file*f){ int d=f->ino?f->ino->dev:0,n=current->tty; if(f->tty) return f->tty; if(d==DEV_CONS||(d==DEV_TTY&&n==0)) return &con; return d==DEV_TTY&&n>0?ptys[n]:NULL; }
 void tty_put(struct tty*t){ if(!t->id||--t->refs) return; ptys[t->id]=NULL; kfree(t->out); kfree(t); }
 int ptmx_open(struct file*f){
-  int n=1; while(n<33&&ptys[n]) n++; if(n==33) return -EAGAIN; struct tty*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; t->out=kmalloc(OUTSZ); if(!t->out){ kfree(t); return -ENOMEM; }
+  int n=1; while(n<33&&ptys[n]) n++; if(n==33) return -EAGAIN; struct tty*t=kmalloc(sizeof*t); if(!t) return -ENOMEM; t->out=kbig(OUTSZ); if(!t->out){ kfree(t); return -ENOMEM; }
   t->id=n; t->refs=1; t->winr=25; t->winc=80; t->tio=(struct termios)TIO0; ptys[n]=f->tty=t; pts_node(n-1,1); return 0; }
 int pts_open(struct file*f,int noctty){ struct tty*t=ptys[f->ino->pid+1]; if(!t||t->dead) return -EIO; t->refs++; t->slaves++; t->opened=1; f->tty=t; if(!noctty&&current->sid==current->pid&&current->tty<0){ current->tty=t->id; t->fgpg=current->pgid; } return 0; }
 void pts_close(struct tty*t){ t->slaves--; wakeup(&t->out); poll_wake(); tty_put(t); }

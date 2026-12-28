@@ -99,14 +99,26 @@ static int p_net(void){
   if(!none&&button(RX(104),y+13,104,on?"Turn off":"Connect",!on)){ put("/dev/net",on?"off":"dhcp"); again=10; re=1; }
   y=row(58,"Traffic","See who this computer is talking to.",T.dim); if(button(RX(104),y+13,104,"Open",0)){ char*q[]={"network",NULL}; launch(q,NULL); }
   if(adv&&!none){ static const char*n[]={"Card","Hardware address","Gateway","Name server"},*k[]={"card ","mac ","gateway ","dns "}; y=row(126,"Details",NULL,0); for(int i=0;i<4;i++) value(y+35+i*21,n[i],word(b,k[i],v,40)); } return re; }
+// The record of the last start. A click on a big step opens it and shows what was done inside. The slowest single step is marked, and is open at first
+static int record(char*m,int us,const char*title){
+  static struct { int d; i64 a,l; char*n; } s[80]; static u32 open; static int top,known; int n=0,slow=-1,lines=0; char t[24];
+  for(char*p=strchr(m,'\n');p&&p[1]&&n<80;){ char*q=++p; s[n].d=atoi(q); if(!(q=strchr(q,' '))) break; s[n].a=atoi(++q); if(!(q=strchr(q,' '))) break; s[n].l=atoi(++q); if(!(q=strchr(q,' '))||!q[1]||!q[2]) break; s[n].n=q+3; p=strchr(q,'\n'); if(p) *p=0; if((q=strchr(q,'\t'))) *q=0; n++; }
+  #define LATE(i) (us&&s[i].a+s[i].l>us+1000)   // Still going on when the start was complete, so nobody waited for it
+  for(int i=0;i<n;i++) if(s[i].a>=0&&!LATE(i)&&(i+1==n||s[i+1].d<=s[i].d)&&(slow<0||s[i].l>s[slow].l)) slow=i;
+  for(int i=0,g=-1;i<n;i++){ if(!s[i].d) g++; if(!known&&i==slow&&g>=0) open|=1u<<(g&31); } known=1; for(int i=0,g=-1;i<n;i++){ if(!s[i].d) g++; lines+=!s[i].d||(g>=0&&open>>(g&31)&1); }
+  int y=row(MAX(gh-cy-12,80),title,NULL,0)+35,room=(gh-20-y)/21,L=X0+16,B=X0+262,W=MAX(gw-32-B,40),at=0; if(E->type==EV_WHEEL&&E->x>=X0) top+=E->code; top=MAX(0,MIN(top,lines-room));
+  for(int i=0,g=-1;i<n;i++){ int big=!s[i].d,kids=i+1<n&&s[i+1].d>s[i].d; if(big) g++; int is=g>=0&&open>>(g&31)&1; if(!big&&!is) continue; int v=y+(at++-top)*21; if(v<y||v>=y+room*21) continue;
+    if(big&&kids){ int k=focus(X0+8,v+3,gw-X0-32,15,4,T.card); if(k||(E->type==EV_DOWN&&E->code==1&&inside(X0+8,v,gw-X0-32,21))){ open^=1u<<(g&31); return 1; }
+      for(int j=0;j<5;j++) if(is) g_fill(&G,L+j,v+6+j,10-2*j,1,T.text); else g_fill(&G,L+2+j,v+4+j,1,10-2*j,T.text); }
+    u32 c=i==slow?T.pri:big?T.text:T.dim; int x=L+16+s[i].d*14; g_text(&G,x,v,s[i].n,g_fit(s[i].n,-1,X0+204-x,NULL),c); snprintf(t,24,"%d.%03d",(int)(s[i].l/1000000),(int)(s[i].l/1000%1000)); g_text(&G,X0+254-g_textw(t,-1),v,t,-1,i==slow?T.pri:T.text);
+    if(LATE(i)&&!big) g_text(&G,B+4,v,"in background",g_fit("in background",-1,W,NULL),T.dim); else if(s[i].a>=0&&us){ int q=MIN(s[i].a,us)*(W-6)/us; g_round(&G,B+q,v+5,MAX((int)(MIN(s[i].l,us-MIN(s[i].a,us))*(W-6)/us),6),8,3,i==slow?T.pri:T.acc); } }
+  return 0; }
 static int p_start(void){
-  char b[32],t[80],w[24],m[3000]; get("/etc/start",b,32); int d=!strncmp(b,"desktop",7),h=!!strstr(b,"hold"),d0=d,h0=h,y=row(58,"Open first","What you see when Lamella starts.",T.dim); if(button(RX(204),y+13,96,"Desktop",d)) d=1; if(button(RX(100),y+13,100,"Shell",!d0)) d=0;
+  char b[32],t[80],w[24]; static char m[16384]; get("/etc/start",b,32); int d=!strncmp(b,"desktop",7),h=!!strstr(b,"hold"),d0=d,h0=h,y=row(58,"Open first","What you see when Lamella starts.",T.dim); if(button(RX(204),y+13,96,"Desktop",d)) d=1; if(button(RX(100),y+13,100,"Shell",!d0)) d=0;
   y=row(58,"Keep the start screen","Stay for 3 seconds, so you can read it.",T.dim); if(toggle(RX(88),y+16,h,T.card)) h=!h;
   if(d!=d0){ char*q[]={"startup",d?"desktop":"shell",NULL}; as_root(q); } if(h!=h0){ char*q[]={"startup","hold",h?"on":"off",NULL}; as_root(q); }
-  get("/dev/bootlog",m,3000); int us=atoi(word(m,"ready ",w,24)),k=0; char*p=strchr(m,'\n'); for(char*q=p;q&&q[1];q=strchr(q+1,'\n')) if(q[1]=='0') k++;
-  snprintf(t,80,"Last start: %d.%02d seconds",us/1000000,us/10000%100); y=row(adv?60+k*21:58,t,adv?NULL:"Esc on the start screen opens the shell.",T.dim); if(!adv) return d!=d0||h!=h0; y+=35;
-  for(;p&&p[1];p=strchr(p+1,'\n')) if(p[1]=='0'){ char*a=p+3; i64 s=atoi(a); int e; a=strchr(a,' ')+1; e=atoi(a); a=strchr(a,' ')+3; int n=0; while(a[n]&&a[n]!='\t') n++; g_text(&G,X0+16,y,a,n,T.dim); snprintf(t,80,"%d.%03d",e/1000000,e/1000%1000); g_text(&G,X0+150,y,t,-1,T.text);   // Only the big steps, with a bar for when they ran
-    if(s>=0&&us){ int W=gw-X0-32-200,x=MIN(s,us)*W/us; g_round(&G,X0+200+x,y+5,MAX((int)((i64)MIN(e,us-s)*W/us),6),8,3,T.acc); } y+=21; }
+  get("/dev/bootlog",m,sizeof m); int us=atoi(word(m,"ready ",w,24)); snprintf(t,80,"Last start: %d.%02d seconds",us/1000000,us/10000%100);
+  if(!adv) row(58,t,"Esc on the start screen opens the shell.",T.dim); else if(record(m,us,t)) return 1;
   return d!=d0||h!=h0; }
 static int disk_(char*s){ char*q[]={"sh","-c",s,NULL}; return as_root(q); }
 static int p_store(void){

@@ -106,7 +106,7 @@ def symbols(pe):
 
 def main():
     objs = []
-    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "sd.c", "acpi.c", "shm.c", "smp.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
+    for s in ["entry.S", "trap.c", "lib.c", "mm.c", "swap.c", "vt.c", "dev.c", "gfx.c", "splash.c", "input.c", "fs.c", "disk.c", "sd.c", "acpi.c", "shm.c", "smp.c", "update.c", "usb.c", "usb2.c", "hid.c", "rand.c", "nic.c", "net.c", "unix.c", "event.c", "proc.c", "syscall.c"]:
         o = B / ("k_" + s[:-2] + ".o"); run("gcc", *KF, f'-DVERSION="{VERSION}"', *(["-DTRACE"] if os.environ.get("LAMELLA_TRACE") else []), *(["-DPROF"] if os.environ.get("LAMELLA_PROF") else []), "-c", R / "kernel" / s, "-o", o); objs.append(o)
     (B / "ksyms.bin").write_bytes(struct.pack("<I", 0)); (B / "ksyms.S").write_text('.section .rdata,"dr"\n.balign 8\n.globl ksyms\nksyms: .incbin "build/ksyms.bin"\n'); objs.append(B / "k_syms.o")
     for _ in range(2):   # The first pass finds the addresses, the second puts in the table (it comes after .text, so addresses do not change)
@@ -153,7 +153,7 @@ def main():
         files["linux/busybox"] = (0o755, bb.read_bytes())
         for a in "awk ar bunzip2 bzcat bzip2 chgrp chown comm cpio dc diff dos2unix egrep expand expr fgrep fold ftpget getopt groups gunzip gzip id ipcalc less logger logname md5sum mkfifo mktemp nc nice nohup nslookup od paste patch pgrep pidof pkill readlink realpath renice setsid sha1sum sha512sum split stty tac tar timeout truncate tty unexpand unix2dos unxz unzip vi watch wget whoami xz xzcat zcat".split():
             if "bin/" + a not in files: files["linux/" + a] = "busybox"   # common commands that Lamella does not have
-    if "--test" in sys.argv: files["bin/xtest"] = (0o755, user("xtest", ["user/ulib.c", "tests/xtest.c"]).read_bytes()); files["bin/smptest"] = (0o755, user("smptest", ["user/ulib.c", "tests/smptest.c"]).read_bytes())
+    if "--test" in sys.argv: files["bin/xtest"] = (0o755, user("xtest", ["user/ulib.c", "tests/xtest.c"]).read_bytes()); files["bin/swaptest"] = (0o755, user("swaptest", ["user/ulib.c", "tests/swaptest.c"]).read_bytes()); files["bin/smptest"] = (0o755, user("smptest", ["user/ulib.c", "tests/smptest.c"]).read_bytes())
     for f in sorted((R / "extra").glob("*")) if "--test" in sys.argv else []: files[f"extra/{f.name}"] = (0o755, f.read_bytes())
     def tarball(files):
         t = io.BytesIO()

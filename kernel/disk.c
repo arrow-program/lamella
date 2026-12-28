@@ -19,7 +19,7 @@ struct req { char magic[8]; u32 tries,want; };      // want: 1=keep only /home 2
 enum { S_OK, S_LIVE, S_NONE, S_SAFE, S_BAD, S_FULL, S_WAIT, S_NEWER };
 static const char*const sname[]={"ok","live","none","safe","damaged","full","wait","newer"};
 struct plist { struct run*v; u32 n,c,sum; };
-static struct { int on,state,chg,busy,good,tries,oldhalf; u32 start,total,free,nd,md,hint,ra,rn,osecs,nmx,sys,pkg,mb,serial,mser; u64 gen,ogen,since,olen; u8*map,*fresh,*bb; struct run mx[NMX]; struct plist pend[2]; struct inode*list; int fail; } F;
+static struct { int on,state,chg,busy,good,tries,oldhalf; u32 start,total,free,nd,md,hint,ra,rn,osecs,nmx,sys,pkg,mb,serial,mser; u64 gen,ogen,since,olen; u8*map,*fresh,*bb; struct run mx[NMX]; struct plist pend[2]; struct inode*list; int fail; u32 lent; } F;
 struct sup; static struct { int st,err; u32 seq,left,n,nb,at,todo,k,o; u64 sum,cap; u8*buf; struct sup*sup; struct run nx[NMX]; struct plist hold; } S;   // The save that is going on. hold: blocks that were freed before it
 #define LBA(b) (F.start+(b)*8)
 
@@ -41,6 +41,13 @@ static u32 reserve(void){ return F.mb+F.mb/4+32; }   // Kept back so that the in
 int fs_commit(void);
 static int room(u32 n){ if(F.free>=F.nd+n+reserve()) return 1; if(!F.busy&&F.pend[0].sum+F.pend[1].sum+S.hold.sum>2*F.mb+2){ fs_commit(); fs_commit(); } return F.free>=F.nd+n+reserve(); }
 void fs_touch(struct inode*i){ if(!i->vol&&!F.chg){ F.chg=1; F.since=ticks; } }
+
+// ---- Free blocks lent out for memory (kernel/swap.c). No save ever knows of them, so after a restart they are free again ----
+u64 fs_swap_room(void){ u32 keep=F.nd+reserve()+F.total/16; return F.on&&F.free>keep?F.free-keep:0; }   // Always leaves room for files
+u32 fs_swap_new(u32 want,u32*got){ if(F.busy||fs_swap_room()<want) return 0; u32 b=balloc(want,got); if(b) F.lent+=*got; return b; }
+void fs_swap_free(u32 b){ F.map[b>>3]&=~(1<<(b&7)); F.fresh[b>>3]&=~(1<<(b&7)); F.free++; F.lent--; }
+u32 fs_swap_ahead(u32 b,u32 n){ u32 k=0; while(k<n&&b+k<F.total&&bget(F.map,b+k)) k++; return k; }   // How many blocks from b on are in use
+int fs_swap_rw(u32 b,void*p,u32 n,int wr){ return disk_rw(LBA(b),p,n*8,wr?2:0); }
 
 // ---- Which part of a file is in which block (ext is in order of at) ----
 static struct ext*ext_at(struct inode*i,u32 at){ u32 a=0,b=i->nx; while(a<b){ u32 m=(a+b)/2; if(i->ext[m].at+i->ext[m].n<=at) a=m+1; else b=m; } return a<i->nx&&i->ext[a].at<=at?&i->ext[a]:NULL; }
@@ -316,4 +323,4 @@ struct chg { char*b; int n,max; }; static void add_chg(struct inode*d,const char
 int fs_changes(char*b,int max){ struct chg c={b,0,max}; mark(add_chg,&c); return c.n; }
 int fs_cmd(const char*s){
   if(F.state==S_LIVE||F.state==S_NONE) return -ENODEV; if(!strncmp(s,"safe",4)){ req_put(0,2); F.tries=0; return 0; } if(!strncmp(s,"reset",5)){ if(F.state!=S_OK&&F.state!=S_SAFE) return -EIO; req_put(0,1); F.tries=0; return 0; }
-  if(!strncmp(s,"erase",5)){ if(F.on) fs_commit(); F.on=0; F.state=S_BAD; memset(F.bb,0,CHUNK); u32 a=F.start?F.start:BOOT->data_lba,n=F.osecs?F.osecs:BOOT->data_secs; disk_rw(a,F.bb,1,1); disk_rw(a+n/2,F.bb,1,1); return disk_rw(SUP,F.bb,REQ+1-SUP,1); } return -EINVAL; }
+  if(!strncmp(s,"erase",5)){ if(F.lent) return -EBUSY; if(F.on) fs_commit(); F.on=0; F.state=S_BAD; memset(F.bb,0,CHUNK); u32 a=F.start?F.start:BOOT->data_lba,n=F.osecs?F.osecs:BOOT->data_secs; disk_rw(a,F.bb,1,1); disk_rw(a+n/2,F.bb,1,1); return disk_rw(SUP,F.bb,REQ+1-SUP,1); } return -EINVAL; }

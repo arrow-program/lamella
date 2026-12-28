@@ -60,7 +60,7 @@ static int proc_text(struct inode*i,char*b,int max){
   static const char st[]="RSTZ"; u64 up=now_ns(); int n=0;
   int state=t?(t->state==RUN?'R':st[t->state]):0; u64 rss=t&&t->mm?t->mm->rss:0,vs=0; if(t&&t->mm) for(struct vma*v=t->mm->vmas;v;v=v->next) vs+=v->end-v->start;
   switch(i->proc){
-  case 10: return ksnprintf(b,max,"MemTotal:       %8lu kB\nMemFree:        %8lu kB\nMemAvailable:   %8lu kB\nBuffers:               0 kB\nCached:         %8lu kB\nSwapCached:            0 kB\nShmem:                 0 kB\nSReclaimable:          0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",total_pages_count*4,free_pages_count*4,(free_pages_count+fs_cached())*4,fs_cached()*4);
+  case 10: { u64 w[5]; swap_info(w); return ksnprintf(b,max,"MemTotal:       %8lu kB\nMemFree:        %8lu kB\nMemAvailable:   %8lu kB\nBuffers:               0 kB\nCached:         %8lu kB\nSwapCached:            0 kB\nShmem:                 0 kB\nSReclaimable:          0 kB\nSwapTotal:      %8lu kB\nSwapFree:       %8lu kB\nZswap:          %8lu kB\nZswapped:       %8lu kB\n",total_pages_count*4,free_pages_count*4,(free_pages_count+fs_cached())*4,fs_cached()*4,w[0]*4,(w[0]-w[1])*4,w[3]*4,w[2]*4); }
   case 11: return ksnprintf(b,max,"%lu.%02lu 0.00\n",up/1000000000,up/10000000%100);
   case 12: return ksnprintf(b,max,"Lamella version %s (Linux ABI 6.1.0 compatible)\n",VERSION);
   case 13: return ksnprintf(b,max,"lamfs / lamfs rw 0 0\nproc /proc proc rw 0 0\ndevfs /dev devfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n");
@@ -147,7 +147,7 @@ i64 sys_socket(int fam,int type,int proto){
 static int fifo_open(struct file*f){
   struct inode*i=f->ino; struct pipe*p=i->pipe; int m=f->flags&3;
   if(m==1&&(f->flags&O_NONBLOCK)&&(!p||!p->readers)) return -ENXIO;
-  if(!p){ p=kmalloc(sizeof*p); if(!p) return -ENOMEM; p->buf=kmalloc(PIPESZ); if(!p->buf){ kfree(p); return -ENOMEM; } i->pipe=p; }
+  if(!p){ p=kmalloc(sizeof*p); if(!p) return -ENOMEM; p->buf=kbig(PIPESZ); if(!p->buf){ kfree(p); return -ENOMEM; } i->pipe=p; }
   f->pipe=p; f->wr=m; if(m) p->writers++; if(m!=1) p->readers++; wakeup(p); poll_wake_on(p); if(f->flags&O_NONBLOCK) return 0;
   while(m==0?!p->writers&&p->r==p->w:m==1&&!p->readers) if(sleep_on(p,0)==-EINTR) return -EINTR;
   return 0; }
@@ -174,13 +174,13 @@ i64 sys_open(struct inode*base,const char*path,int fl,u32 mode){
   if((fl&3)&&i->type==T_REG&&(i->mode&06000)&&current->fsuid) i->mode&=~06000;   // Changed by someone else than root: it may no longer run as its owner
   struct file*f=file_new(); if(!f){ iput(i); return -ENOMEM; } f->ino=i; f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC);
   if(i->proc>=10){ int z=i->proc==14?65536:16384; f->text=kmalloc(z); int n=f->text?proc_text(i,f->text,z):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
-  if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kmalloc(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
+  if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kbig(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
   int e=0; if(i->type==T_FIFO) e=fifo_open(f); else if(i->dev==DEV_PTMX) e=ptmx_open(f); else if(i->dev==DEV_PTS) e=pts_open(f,fl&0400); else if(i->dev==DEV_INPUT){ e=in_start(); f->wr=!e; } else if(i->dev==DEV_TTY&&!tty_of(f)) e=-ENXIO; else if(i->dev==DEV_USB) e=usb_init(); else if(i->dev==DEV_USB0) e=usb_open(); else if(i->dev==DEV_HDB) e=hdb_find(); else if(i->dev==DEV_HDA) e=hda_find(); else if(i->dev==DEV_LIVE&&!(BOOT->flags&BF_LIVE)) e=-ENXIO;
   if(e){ file_put(f); return e; }
   int fd=fd_alloc(f,!!(fl&O_CLOEXEC)); if(fd<0) file_put(f); return fd;
 }
 i64 sys_pipe(u64 u,int fl){
-  struct pipe*p=kmalloc(sizeof*p); if(!p) return -ENOMEM; p->buf=kmalloc(PIPESZ); struct file*a=file_new(),*b=file_new();
+  struct pipe*p=kmalloc(sizeof*p); if(!p) return -ENOMEM; p->buf=kbig(PIPESZ); struct file*a=file_new(),*b=file_new();
   if(!p->buf||!a||!b) return -ENOMEM;
   p->readers=p->writers=1; a->pipe=b->pipe=p; b->wr=1; a->flags=fl&O_NONBLOCK; b->flags=(fl&O_NONBLOCK)|1;
   int fd[2]; fd[0]=fd_alloc(a,!!(fl&O_CLOEXEC)); if(fd[0]<0){ file_put(a); file_put(b); return fd[0]; }
@@ -250,7 +250,7 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   case DEV_SLOT: { i64 r=blk_write(i->dev==DEV_HDA?wr_hda:wr_slot,u,n,off>=0?(u64)off:f->pos); if(off<0&&r>0) f->pos+=r; return r; } case DEV_USB: case DEV_USB0: case DEV_HDB: case DEV_LIVE: return -EBADF;
   case DEV_KEYMAP: { char b[2]={0}; if(n&&copy_from_user(b,u,1)) return -EFAULT; if(*b=='j') keymap_jp=1; else if(*b=='u') keymap_jp=0; return n; } }
   u8*b=kmalloc(4096); if(!b) return -ENOMEM; if(off<0&&(f->flags&O_APPEND)) f->pos=i->size; u64 pos=off>=0?(u64)off:f->pos,k=0; i64 r=0;
-  while(k<n){ u64 m=MIN(PGSZ-((pos+k)&4095),n-k); if(copy_from_user(b,u+k,m)){ r=-EFAULT; break; } r=inode_write(i,b,pos+k,m); if(r<0) break; k+=r; }
+  while(k<n){ u64 m=MIN(PGSZ-((pos+k)&4095),n-k); if(copy_from_user(b,u+k,m)){ r=-EFAULT; break; } if(mem_low()) mm_swap(0); r=inode_write(i,b,pos+k,m); if(r==-ENOMEM){ mm_swap(1); r=inode_write(i,b,pos+k,m); } if(r<0) break; k+=r; }
   kfree(b); if(off<0) f->pos+=k; return k?(i64)k:r;
 }
 int file_poll(struct file*f){

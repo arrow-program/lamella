@@ -5,7 +5,7 @@ struct fdq { struct fdq*next; u32 at; int n; struct file*f[NF]; };        // at:
 struct ux { struct ux*next,*peer,*pend,*pn; int type,st,np,max,eof,ws,pid,tmo; u32 uid,gid; struct inode*ino; int nl; char nm[108]; u8*b; u32 r,w; struct fdq*q; };
 static struct ux*all;
 static void wake(struct ux*u){ wakeup(u); poll_wake_on(u); }
-static struct ux*make(int type){ struct ux*u=kmalloc(sizeof*u); if(!u) return NULL; if(!(u->b=kmalloc(SZ))){ kfree(u); return NULL; } u->type=type; u->pid=current->tgid; u->uid=current->euid; u->gid=current->egid; u->next=all; all=u; return u; }
+static struct ux*make(int type){ struct ux*u=kmalloc(sizeof*u); if(!u) return NULL; if(!(u->b=kbig(SZ))){ kfree(u); return NULL; } u->type=type; u->pid=current->tgid; u->uid=current->euid; u->gid=current->egid; u->next=all; all=u; return u; }
 void ux_close(struct ux*u){
   for(struct ux**p=&all;*p;p=&(*p)->next) if(*p==u){ *p=u->next; break; } for(struct ux*o=all;o;o=o->next) if(o->peer==u){ o->peer=NULL; wake(o); } while(u->pend){ struct ux*n=u->pend; u->pend=n->pn; ux_close(n); } iput(u->ino); wake(u);
   while(u->q){ struct fdq*q=u->q; u->q=q->next; for(int k=0;k<q->n;k++) file_put(q->f[k]); kfree(q); } kfree(u->b); kfree(u); }

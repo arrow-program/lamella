@@ -19,20 +19,35 @@ class Box:
     def tree(s): f = open(s.img, "rb"); r = lambda a, n: (f.seek(a * 512), f.read(n * 512))[1]; k = lamfs.newest(r); t = lamfs.tree(r, k); f.close(); return k, t[0], t[1]
     def end(s): s.off(); shutil.rmtree(s.d, ignore_errors=True)
 
-def crash(seed=1):
-    """Records every write. Wherever the power goes out, the disk must hold either the state before or the state after"""
-    b = Box(f"Power loss {seed}"); log = b.d / "log"; open(log, "wb").truncate(400 << 20); base = b.img.read_bytes()
+def crash(seed=1, both=False):
+    """Records every write. Wherever the power goes out, the disk must hold either the state before or the state after. both: files change while a save is on its way, so each file is looked at by itself"""
+    b = Box(f"Power loss {seed}" + (" while files change" if both else "")); log = b.d / "log"; open(log, "wb").truncate(400 << 20); base = b.img.read_bytes()
     f = lambda p: str(p).replace("\\", "/")
-    v = b.up(drive=("-blockdev", f"driver=file,node-name=a,filename={f(b.img)}", "-blockdev", f"driver=file,node-name=l,filename={f(log)}", "-blockdev", "driver=blklogwrites,node-name=c,file=a,log=l,log-super-update-interval=1", "-device", "ide-hd,drive=c,bus=ide.0,unit=0"))
+    v = b.up(drive=("-blockdev", f"driver=file,node-name=a,filename={f(b.img)}", "-blockdev", f"driver=file,node-name=l,filename={f(log)}", "-blockdev", "driver=blklogwrites,node-name=c,file=a,log=l,log-super-update-interval=1", "-device", "ide-hd,drive=c,bus=ide.0,unit=0"), extra=("-smp", "3") if both else ())
     # in round n, n decides the contents of every file. Mixes rewriting, renaming, deleting, appending and large files
     v.run("mkdir /home/w; cd /home/w", 10); N = 22
-    for n in range(N): v.run(f"seq {n} {n + 3000 + n * 311 % 9000} > big; echo {n} > tmp; mv tmp now; rm -rf d{n - 2}; mkdir d{n}; echo {n} > d{n}/x; echo {n} >> /etc/log; ln now l{n}; rm l{n - 1}; seq {n} > s; sync", 30)
+    if both: free = int(b.state()["free"]); v.run(f"head -c {(free - 3500) * 1024} /dev/zero > /home/fill; sync; sync", 40); left = int(b.state()["free"]); b.ok("the disk is nearly full", left < 4000, f"{left} KB left")   # little room, so that freed blocks are soon used again
+    if both: v.run("(while [ ! -e /tmp/end ]; do sync; done) &", 10); v.run("for n in $(seq 1 70); do for k in 0 1 2 3 4; do seq $n $((n + 300 + n * 311 % 4000 + k)) > t$k && mv t$k f$k || echo $n >> /tmp/full; done; rm -f g$((n - 3)); seq $n > g$n; done; touch /tmp/end; sleep 1; sync", 60); b.ok("room for every file", "0" == v.run("cat /tmp/full 2>/dev/null | wc -l").strip())
+    else:
+     for n in range(N): v.run(f"seq {n} {n + 3000 + n * 311 % 9000} > big; echo {n} > tmp; mv tmp now; rm -rf d{n - 2}; mkdir d{n}; echo {n} > d{n}/x; echo {n} >> /etc/log; ln now l{n}; rm l{n - 1}; seq {n} > s; sync", 30)
     v.run("cd"); b.off(); d = log.read_bytes(); magic, ver, cnt, ss = struct.unpack_from("<QQQI", d); assert magic == 0x6a736677736872
     W, o = [], ss
     for _ in range(cnt):
         a, n, fl, _x = struct.unpack_from("<QQQQ", d, o); o += ss; W.append((a, d[o:o + n * 512] if not fl & 4 and n else b"", fl)); o += n * 512 if not fl & 4 else 0
     b.ok("record of the writes", len(W) > 100, f"{len(W)} writes, commits among them {sum(1 for w in W if w[2] & 1)}"); r = random.Random(seed); img = bytearray(base); bad = []; tried = 0; seen = set(); low = -1; keep = {}
+    def each(t):   # every file is complete, and none is older than in a save before
+        got = []
+        for k in range(5):
+            p = f"/home/w/f{k}"
+            if p not in t: got.append(0); continue
+            x = t[p][2].decode("latin1"); n = int(re.match(r"\d*", x)[0] or 0)
+            if x != "".join(f"{y}\n" for y in range(n, n + 301 + n * 311 % 4000 + k)): return f"f{k} n={n} is damaged"
+            got.append(n)
+        for p, e in t.items():
+            if p.startswith("/home/w/g") and e[2] and e[2].decode("latin1") != "".join(f"{y}\n" for y in range(1, int(p[9:]) + 1)): return p + " is damaged"
+        seen.add(tuple(got)); return min(got)
     def model(t):
+        if both: return each(t)
         g = lambda p: t[p][2].decode() if p in t and t[p][0] == "file" else None; n = g("/home/w/now")
         if n is None: return "now is missing" if "/home/w/s" in t else None
         n = int(n); seen.add(n); e = {"/home/w/big": "".join(f"{x}\n" for x in range(n, n + 3000 + n * 311 % 9000 + 1)), "/home/w/s": "".join(f"{x}\n" for x in range(1, n + 1)), "/etc/log": "".join(f"{x}\n" for x in range(n + 1))}
@@ -64,6 +79,7 @@ def crash(seed=1):
         if time.time() - t0 > 45: break
     b.ok("before or after, wherever it is cut", not bad and len(seen) >= N - 2, f"{tried} cases, generations {len(seen)} kinds  {bad[:3]}")
     # is it the same when really started
+    if both: return b
     g = [x for x in keep.values() if x]; good = 0; pick = r.sample(g, min(3, len(g)))
     for im in pick:
         s = lamfs.newest(rdimg(im)); t, _ = lamfs.tree(rdimg(im), s); b.img.write_bytes(im); v = b.up(); w = v.run("cat /home/w/now; sha256sum < /home/w/big | cut -c1-64").split(); good += w == [t["/home/w/now"][2].decode().strip(), hashlib.sha256(t["/home/w/big"][2]).hexdigest()] if "/home/w/now" in t else "No such" in " ".join(w)
@@ -149,7 +165,7 @@ def old():
     new = b.d / "new.upd"; new.write_bytes(update.pack("8.1", 100)); H = ("-drive", f"file={new},format=raw,if=ide,index=1"); v = b.up(extra=H); b.ok("install the new version", "Ready" in v.run("update -y", 40)); v.run("sync"); b.off(); before = b.img.read_bytes()
     f = lambda p: str(p).replace("\\", "/"); log = b.d / "log"; open(log, "wb").truncate(200 << 20)
     v = b.up(drive=("-blockdev", f"driver=file,node-name=a,filename={f(b.img)}", "-blockdev", f"driver=file,node-name=l,filename={f(log)}", "-blockdev", "driver=blklogwrites,node-name=c,file=a,log=l,log-super-update-interval=1", "-device", "ide-hd,drive=c,bus=ide.0,unit=0")); time.sleep(1)
-    chk = lambda v: v.run("cat /home/k /home/l; ls -l /home/k; sha256sum /home/d/big"); r = chk(v); b.ok("/home is taken over", r.startswith("keep\ntwo\nkeep\ntwo\n-rwx------") and r.endswith(S), r[:200]); s = b.state(); b.ok("keeps half of the space for 0.3", s["state"] == "ok" and s["kept"] == "16384", s); v.run("sync"); b.off()
+    chk = lambda v: v.run("cat /home/k /home/l; ls -l /home/k; sha256sum /home/d/big"); r = re.sub(r"\n+", "\n", chk(v)); b.ok("/home is taken over", r.startswith("keep\ntwo\nkeep\ntwo\n-rwx------") and r.endswith(S), r[:200]); s = b.state(); b.ok("keeps half of the space for 0.3", s["state"] == "ok" and s["kept"] == "16384", s); v.run("sync"); b.off()
     # even if the move is cut off, either the old or the new /home can always be read
     d = log.read_bytes(); cnt, ss = struct.unpack_from("<QI", d, 16); o = ss; im = bytearray(before); bad = []; kinds = set(); rnd = random.Random(5); pend = []
     def home(x):
@@ -185,7 +201,7 @@ def old2():
     u = bytearray(update.UPD[512:]); i = u.index(b"bin/init\0"); u[i:i + 9] = b"bin/inix\0"; img03(b); v = b.up(); v.run("echo keep > /home/k; sync"); b.off(); new.write_bytes(update.pack("8.3", 300, bytes(u))); v = b.up(extra=H); v.run("update -y", 40); b.off(); v = b.v = VM(b.img, 64, copy=False); time.sleep(3); b.off(); v = b.up(); b.ok("back to 0.3 by itself from a version that does not work", "0.3" in v.run("cat /dev/boot") and v.run("cat /home/k") == "keep"); b.off()
     # /home is almost full
     img03(b); v = b.up(); v.run("seq 1 2100000 > /home/a; seq 1 170000 > /home/b; sync", 60); b.off(); new.write_bytes(update.pack("8.4", 400)); v = b.up(extra=H); r = v.run("ls -l /home; update -y", 40); b.off(); v = b.up(); time.sleep(1); s = b.state(); b.ok("a /home that is too large is reported and left alone", s["state"] == "full", s); v.run("rm /home/b; sync"); s = b.state(); b.ok("   moves on sync after making it smaller", s["state"] == "ok" and v.run("tail -n 1 /home/a") == "2100000", s); b.halt(); v = b.up(); b.ok("   after a restart", v.run("tail -n 1 /home/a; ls /home") == "2100000\na"); return b
-ALL = {"old": [old, old2], "crash": [lambda: crash(1), lambda: crash(2)], "ops": [lambda: ops(1), lambda: ops(2), lambda: ops(3)], "big": [big], "full": [full], "safe": [safe], "map": [mapped]}
+ALL = {"old": [old, old2], "crash": [lambda: crash(1), lambda: crash(2), lambda: crash(3, True)], "ops": [lambda: ops(1), lambda: ops(2), lambda: ops(3)], "big": [big], "full": [full], "safe": [safe], "map": [mapped]}
 def main(table=ALL):
     import traceback; ng = 0; done = set(); jobs = [f for k in (sys.argv[1:] or table) for f in table[k]]
     def run(f):

@@ -181,9 +181,13 @@ done:
   }
   return 0;
 }
-static int hda=-1; int disk_busy; static int unit_rw(int u,u32 lba,void*buf,u32 n,int wr){ return u<4?ata_rw(u,lba,buf,n,wr):sd_rw(u-4,lba,buf,n,wr); }
+static int hda=-1; int disk_busy; static int unit_rw(int u,u32 lba,void*buf,u32 n,int wr){ disk_flush_end(); return u<4?ata_rw(u,lba,buf,n,wr):sd_rw(u-4,lba,buf,n,wr); }
 int disk_rw(u32 lba,void*buf,u32 n,int wr){ disk_busy++; int e=unit_rw(MAX(hda,0),lba,buf,n,wr); disk_busy--; if(!e) boot_alive(); return e; }
-int disk_flush(void){ int u=MAX(hda,0); if(u>3) return sd_flush(u-4); u16 p=u&2?0x170:0x1f0; if(ata_pick(u,0)) return -EIO; outb(p+7,0xe7); for(int i=0;i<4;i++) inb(p+0x206); return ata_wait(p,0); }
+// "Really store everything now" can take long. So: start it, look now and then, and get the result. Anyone else who needs a disk meanwhile waits for it first
+static int fl_u,fl_r; static u64 fl_end;
+void disk_flush_go(void){ disk_flush_end(); int u=MAX(hda,0); fl_end=now_ns()+30000000000ULL; if(u>3) fl_r=sd_flush_go(u-4); else { u16 p=u&2?0x170:0x1f0; if(!(fl_r=ata_pick(u,0))){ outb(p+7,0xe7); for(int i=0;i<4;i++) inb(p+0x206); } } if(!fl_r) fl_u=u+1; }
+int disk_flush_done(void){ if(!fl_u||now_ns()>fl_end) return 1; int u=fl_u-1; return u>3?sd_flush_done(u-4):!(inb(u&2?0x376:0x3f6)&0x80); }
+int disk_flush_end(void){ if(fl_u){ int u=fl_u-1; fl_u=0; fl_r=u>3?sd_flush_end(u-4):ata_wait(u&2?0x170:0x1f0,0); } return fl_r; }
 static char ata_model[41]; static u32 ata_id(int u){   // Size in sectors. 0 for no disk, CD drives and so on
   u32 n=0; u16*b=kmalloc(512),p=u&2?0x170:0x1f0,ct=p+0x206; if(!b) return 0; if(inb(p+7)==0xff) goto out; outb(ct,2); outb(p+6,0xa0|(u&1)<<4); sel[u>>1]=u; for(int i=0;i<8;i++) inb(ct); u8 s=inb(p+7); if(!s||s==0xff) goto out;
   outb(p+7,0xec); for(int i=0;i<4;i++) inb(ct); if(!inb(p+7)||ata_wait(p,1)) goto out; u16*q=b; u64 c=256; __asm__ volatile("rep insw":"+D"(q),"+c"(c):"d"(p):"memory"); n=b[60]|(u32)b[61]<<16; int k=0; for(int i=0;i<40;i++){ u8 h=((u8*)(b+27))[i^1]; if(h>32&&h<127) ata_model[k++]=h; else if(k&&ata_model[k-1]!=' ') ata_model[k++]=' '; } while(k&&ata_model[k-1]==' ') k--; ata_model[k]=0;

@@ -1,5 +1,5 @@
 // Network: ARP / IPv4 / ICMP / UDP / TCP / DHCP and the same sockets as Linux. TCP only connects outward and never accepts.
-// Nothing interrupts the kernel, so no locks are needed. Arrivals are handled every 10ms (net_tick) and before waiting to read or write (net_poll)
+// Nothing interrupts the kernel, so no locks are needed. Arrivals are handled every 10ms (net_tick), every 1ms while something is going on (net_next), and before waiting to read or write (net_poll)
 #include "k.h"
 enum { FIN=1, SYN=2, RST=4, PSH=8, ACK=16 }; enum { S_NEW, S_SYN, S_EST, S_DEAD };
 #define RSZ 65536u     // TCP receive ring
@@ -11,6 +11,9 @@ struct sock { struct sock*next; int proto,raw,st,err,closed,wrshut,rdshut; u32 l
 static struct sock*socks; static u32 ip,mask,gw,dns; static u8 pkt[1600]; static u16 ipid; static int on;            // on: 0=off 1=DHCP 2=set by hand
 static u16 g16(const u8*p){ return p[0]<<8|p[1]; } static u32 g32(const u8*p){ return (u32)g16(p)<<16|g16(p+2); } static void p16(u8*p,u32 v){ p[0]=v>>8; p[1]=v; } static void p32(u8*p,u32 v){ p16(p,v>>16); p16(p+2,v); }
 static u32 sum(const u8*p,u32 n,u32 s){ for(;n>1;p+=2,n-=2) s+=g16(p); if(n) s+=p[0]<<8; while(s>>16) s=(s&0xffff)+(s>>16); return s; }
+// While packets come and go, look for new ones more often than at every tick. Each wait for an answer would otherwise take up to 10ms longer
+u64 net_next; int net_cpu; static u64 busy,seen; static u64 gap(void){ return ncpu>1||lapic_timer()?1000000:2000000; }   // With the old timer each look costs more
+static void stir(void){ u64 n=now_ns(); busy=n+100000000; if(!net_next){ net_next=n+gap(); net_cpu=cpu; timer_arm(); } }
 static u32 rnd32(void){ u32 v; krand(&v,4); return v; }
 
 // ---- Record of the traffic (the network app reads it) ----  Only the other side, size and direction are kept. Never the contents
@@ -28,7 +31,7 @@ static const u8 bcast[6]={255,255,255,255,255,255};
 static void arp_send(int op,u32 to,const u8*mac){ u8 b[42]={0}; memcpy(b,op==1?bcast:mac,6); memcpy(b+6,nic_mac,6); p16(b+12,0x806); p16(b+14,1); p16(b+16,0x800); b[18]=6; b[19]=4; p16(b+20,op); memcpy(b+22,nic_mac,6); p32(b+28,ip); if(op==2) memcpy(b+32,mac,6); p32(b+38,to); nic_send(b,42); }
 static void arp_clear(struct arp*a){ if(a->q) kfree(a->q); memset(a,0,sizeof*a); }
 static int link_out(u32 hop,u32 n){   // Send n bytes of pkt to hop
-  if(hop==~0u){ memcpy(pkt,bcast,6); nic_send(pkt,n); return 0; } struct arp*a=NULL,*o=&arps[0]; for(int i=0;i<16;i++){ if(arps[i].st&&arps[i].ip==hop) a=&arps[i]; if(!arps[i].st||(o->st&&arps[i].at<o->at)) o=&arps[i]; }
+  stir(); if(hop==~0u){ memcpy(pkt,bcast,6); nic_send(pkt,n); return 0; } struct arp*a=NULL,*o=&arps[0]; for(int i=0;i<16;i++){ if(arps[i].st&&arps[i].ip==hop) a=&arps[i]; if(!arps[i].st||(o->st&&arps[i].at<o->at)) o=&arps[i]; }
   if(a&&a->st==2){ memcpy(pkt,a->mac,6); nic_send(pkt,n); return 0; }
   if(!a){ a=o; arp_clear(a); a->ip=hop; a->st=1; a->at=ticks; arp_send(1,hop,NULL); } if(!a->q) a->q=kmalloc(1514); if(a->q){ memcpy(a->q,pkt,n); a->ql=n; } return 0; }
 static void arp_in(u8*p,u32 n){
@@ -56,7 +59,7 @@ static void dhcp_in(u8*b,u32 n){
   if(t==2&&D.st==1&&a&&a!=~0u){ D.off=a; D.srv=s; dhcp_go(2); } else if(t==5&&(D.st==2||D.st==4)&&a&&a!=~0u){ ip=a; mask=m?m:0xffffff00; gw=g; dns=d; l=MIN(MAX(l,60),30*86400); D.st=3; D.at=ticks+(u64)l*HZ/2; D.end=ticks+(u64)l*HZ*7/8; arp_send(1,ip,NULL); { char b[20]; ksnprintf(b,20,"%u.%u.%u.%u",ip>>24,ip>>16&255,ip>>8&255,ip&255); step_done("Network address",b); } } else if(t==6&&(D.st==2||D.st==4)){ dhcp_go(1); D.at=ticks+HZ; } }
 
 // ---- TCP ----
-static void wake(struct sock*s){ wakeup(s); poll_wake(); }
+static void wake(struct sock*s){ wakeup(s); poll_wake_on(s); }
 static void fail(struct sock*s,int e){ s->st=S_DEAD; if(!s->err) s->err=e; s->at=0; s->dead=ticks; wake(s); }
 static u32 room(struct sock*s){ u32 f=RSZ-(s->rw-s->rr); return MIN(f,65535); }
 static void seg(struct sock*s,u32 seq,int fl,u32 off,u32 n){   // off: position in the send ring
@@ -104,7 +107,7 @@ static void input(u8*p,u32 n){
     for(struct sock*s=socks;s;s=s->next) if(s->proto==17&&s->lport==dp&&(!s->rport||(s->rip==src&&s->rport==sp))) queue(s,t+8,ul-8,src,sp); return; }
   if(!ip||dst!=ip) return; note(0,src,h[9],t,l,tl); if(h[9]==6){ if(l>=20) tcp_in(h,t,l); return; }
   if(h[9]==1&&l>=8&&sum(t,l,0)==0xffff){ if(t[0]==8&&l<=1480){ memcpy(pkt+34,t,l); pkt[34]=0; p16(pkt+36,0); p16(pkt+36,~sum(pkt+34,l,0)); ip_out(ip,src,1,l); return; } for(struct sock*s=socks;s;s=s->next) if(s->proto==1&&(s->raw||(t[0]==0&&g16(t+4)==s->lport))) queue(s,s->raw?h:t,s->raw?tl:l,src,0); } }
-void net_poll(void){ if(!on) return; nic_poll(input); for(struct sock*s=socks;s;s=s->next) if(s->ackn&&s->st==S_EST) seg(s,s->nxt,ACK,0,0); }
+void net_poll(void){ if(!on) return; nic_poll(input); seen=now_ns(); if(net_next) net_next=seen<busy?seen+gap():0; for(struct sock*s=socks;s;s=s->next) if(s->ackn&&s->st==S_EST) seg(s,s->nxt,ACK,0,0); }
 void net_tick(void){ if(!on) return; net_poll(); dhcp_tick(); tcp_tick(); if(EVERY(HZ)) arp_tick(); }
 static void net_down(void){ for(struct sock*s=socks;s;s=s->next) if(s->proto==6&&(s->st==S_SYN||s->st==S_EST)) fail(s,ENETDOWN); on=0; ip=mask=gw=dns=0; D.st=0; for(int i=0;i<16;i++) arp_clear(&arps[i]); }
 void net_init(void){ if(nic_init()) return; ipid=rnd32(); on=1; dhcp_go(1); }
@@ -123,7 +126,8 @@ int net_cmd(const char*s){   // off / dhcp / static ADDRESS MASK GATEWAY DNS
 
 // ---- Sockets ----
 struct sa { u16 fam; u8 port[2],ip[4],z[8]; };
-static int newport(struct sock*s){ if(s->lport) return 0; for(int i=0;i<1000;i++){ u16 p=32768+rnd32()%28000; struct sock*o=socks; while(o&&!(o->proto==s->proto&&o->lport==p)) o=o->next; if(!o){ s->lport=p; return 0; } } return -EADDRINUSE; }
+// TCP goes through the numbers in small random steps: the other side ignores a number that was in use a moment ago, and then connecting takes seconds. UDP is random, so that nobody can guess where an answer to a name lookup goes
+static int newport(struct sock*s){ static u32 at; if(s->lport) return 0; if(!at) at=rnd32()%28000; for(int i=0;i<1000;i++){ u16 p=32768+(s->proto==6?(at=(at+1+rnd32()%4)%28000):rnd32()%28000); struct sock*o=socks; while(o&&!(o->proto==s->proto&&o->lport==p)) o=o->next; if(!o){ s->lport=p; return 0; } } return -EADDRINUSE; }
 static int addr_in(u64 u,u32 n,u32*a,u16*p){ struct sa x; if(n<8) return -EINVAL; if(copy_from_user(&x,u,8)) return -EFAULT; if(x.fam!=2) return -EAFNOSUPPORT; *a=g32(x.ip); *p=g16(x.port); return 0; }
 static i64 addr_out(u64 u,u64 ul,u32 a,u16 p){ if(!u||!ul) return 0; u32 n; if(copy_from_user(&n,ul,4)) return -EFAULT; struct sa x={2,{0},{0},{0}}; p16(x.port,p); p32(x.ip,a); u32 z=16; return copy_to_user(u,&x,MIN(n,16))||copy_to_user(ul,&z,4)?-EFAULT:0; }
 struct sock*sock_new(int type,int proto,int*err){ int p=type==1?6:type==2?(proto==1?1:17):type==3&&proto==1?1:0; if(!p||(proto&&proto!=p)){ *err=-EPROTONOSUPPORT; return NULL; } struct sock*s=kmalloc(sizeof*s); if(s) s->rb=kmalloc(p==6?RSZ:USZ); if(s&&p==6) s->sb=kmalloc(SSZ); if(!s||!s->rb||(p==6&&!s->sb)){ if(s){ if(s->rb) kfree(s->rb); kfree(s); } *err=-ENOMEM; return NULL; } s->proto=p; memcpy(s->who,current->name,15); s->raw=type==3; s->next=socks; socks=s; return s; }
@@ -152,7 +156,7 @@ i64 sock_recv(struct sock*s,u64 um,struct msg*m,u64 nl,int fl,int nb){   // nl: 
   u64 dl=s->rto_rcv?ticks+s->rto_rcv:0; while(s->rw==s->rr){ net_poll(); if(s->rw!=s->rr) break; if(nb) return -EAGAIN; int e=waits(s,dl); if(e) return e; } u8 h[8]; for(int i=0;i<8;i++) h[i]=s->rb[(s->rr+i)%USZ]; u32 n=g16(h),k=0,at=s->rr+8; int trunc=0;
   for(u64 i=0;i<m->niov&&k<n;i++){ u64 v[2]; if(um){ if(copy_from_user(v,m->iov+i*16,16)) return -EFAULT; } else v[0]=m->iov,v[1]=m->ctl; for(u32 j=0,z=MIN(v[1],n-k);j<z;){ u32 a=(at+k)%USZ,c=MIN(z-j,USZ-a); if(copy_to_user(v[0]+j,s->rb+a,c)) return -EFAULT; j+=c; k+=c; } } if(k<n) trunc=0x20; if(!(fl&2)) s->rr+=8+n; if(m->name&&nl&&addr_out(m->name,nl,g32(h+4),g16(h+2))) return -EFAULT; m->fl=trunc; return fl&0x20?n:k; }
 i64 sock_rw(struct sock*s,u64 u,u64 n,int nb,int w){ struct msg m={0,0,0,u,1,n,0,0,0}; return w?sock_send(s,0,&m,0,nb):sock_recv(s,0,&m,0,0,nb); }
-int sock_poll(struct sock*s){ net_poll(); if(s->proto!=6) return 4|(s->rw!=s->rr); if(s->st==S_NEW) return 20; if(s->st==S_SYN) return 0; int d=s->st==S_DEAD; return (s->rw!=s->rr||s->rfin||s->rdshut||d?1:0)|(d||(!s->fin&&SSZ-(s->sw-s->sr)>=2048)?4:0)|(d&&s->err?8:0)|(d||(s->rfin&&s->fin)?16:0); }
+int sock_poll(struct sock*s){ poll_keys|=poll_key(s); if(now_ns()-seen>50000) net_poll(); if(s->proto!=6) return 4|(s->rw!=s->rr); if(s->st==S_NEW) return 20; if(s->st==S_SYN) return 0; int d=s->st==S_DEAD; return (s->rw!=s->rr||s->rfin||s->rdshut||d?1:0)|(d||(!s->fin&&SSZ-(s->sw-s->sr)>=2048)?4:0)|(d&&s->err?8:0)|(d||(s->rfin&&s->fin)?16:0); }
 i64 sock_ctl(struct sock*s,int nr,u64 a,u64 b,u64 c,u64 d,int nb){   // d is the fifth argument (setsockopt / getsockopt)
   switch(nr){ case 49: { u32 x; u16 p; int e=addr_in(a,b,&x,&p); if(e) return e; if(x&&x!=ip) return -EADDRNOTAVAIL; if(s->lport) return -EINVAL; if(p) for(struct sock*o=socks;o;o=o->next) if(o->proto==s->proto&&o->lport==p) return -EADDRINUSE; s->lport=p; return newport(s); }
   case 48: if(s->proto!=6||s->st!=S_EST) return -ENOTCONN; if(a!=1) s->rdshut=1; if(a>0&&!s->fin){ s->fin=1; push(s); } wake(s); return 0;

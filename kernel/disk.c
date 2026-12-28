@@ -20,6 +20,7 @@ enum { S_OK, S_LIVE, S_NONE, S_SAFE, S_BAD, S_FULL, S_WAIT, S_NEWER };
 static const char*const sname[]={"ok","live","none","safe","damaged","full","wait","newer"};
 struct plist { struct run*v; u32 n,c,sum; };
 static struct { int on,state,chg,busy,good,tries,oldhalf; u32 start,total,free,nd,md,hint,ra,rn,osecs,nmx,sys,pkg,mb,serial,mser; u64 gen,ogen,since,olen; u8*map,*fresh,*bb; struct run mx[NMX]; struct plist pend[2]; struct inode*list; int fail; } F;
+struct sup; static struct { int st,err; u32 seq,left,n,nb,at,todo,k,o; u64 sum,cap; u8*buf; struct sup*sup; struct run nx[NMX]; struct plist hold; } S;   // The save that is going on. hold: blocks that were freed before it
 #define LBA(b) (F.start+(b)*8)
 
 // ---- Free blocks ----
@@ -38,7 +39,7 @@ static u32 balloc(u32 want,u32*got){
   F.free-=n; F.hint=b+n; *got=n; return b; }
 static u32 reserve(void){ return F.mb+F.mb/4+32; }   // Kept back so that the index can be rewritten
 int fs_commit(void);
-static int room(u32 n){ if(F.free>=F.nd+n+reserve()) return 1; if(!F.busy&&F.pend[0].sum+F.pend[1].sum>2*F.mb+2){ fs_commit(); fs_commit(); } return F.free>=F.nd+n+reserve(); }
+static int room(u32 n){ if(F.free>=F.nd+n+reserve()) return 1; if(!F.busy&&F.pend[0].sum+F.pend[1].sum+S.hold.sum>2*F.mb+2){ fs_commit(); fs_commit(); } return F.free>=F.nd+n+reserve(); }
 void fs_touch(struct inode*i){ if(!i->vol&&!F.chg){ F.chg=1; F.since=ticks; } }
 
 // ---- Which part of a file is in which block (ext is in order of at) ----
@@ -90,14 +91,15 @@ static u64 dpage(struct inode*i,u64 idx,int alloc,u64 fl,int*err){
   u64 p=inode_page(i,idx,alloc); if(p==PGERR){ *err=idx>=(1<<19)?-EFBIG:backed(i,idx)&&free_pages_count>64?-EIO:-ENOMEM; return p; }
   if(pg(p)->priv&&pg(p)->ref>1&&!(fl&PM)){ u64 q; pg(p)->ref++; q=alloc_page(); put_page(p); if(!q){ *err=-ENOMEM; return PGERR; } memcpy(P2V(q),P2V(p),PGSZ); i->pgs[idx]=q|(i->pgs[idx]&PD); put_page(p); p=q; }   // Pages used by a running program stay as they are
   if(!(i->pgs[idx]&PD)){ i->nd++; F.md++; if(!i->vol&&F.on) F.nd++; } i->pgs[idx]|=PD|fl; return p; }
-static int writeback(struct inode*i){
-  for(u64 k=0;i->nd&&k<i->npgs;){ if(!(i->pgs[k]&PD)||(i->vol&&(i->pgs[k]&PM)&&pg(i->pgs[k])->ref>1)){ k++; continue; }
+static int writeback(struct inode*i,u32*left){   // left: stop after about so many pages
+  for(u64 k=0;i->nd&&k<i->npgs&&(!left||*left);){ if(!(i->pgs[k]&PD)||(i->vol&&(i->pgs[k]&PM)&&pg(i->pgs[k])->ref>1)){ k++; continue; }
     u32 n=1,got; while(n<16&&k+n<i->npgs&&(i->pgs[k+n]&PD)) n++; if(i->vol&&F.free<F.nd+n+reserve()) return 0;
     u32 b=balloc(n,&got); if(!b) return -ENOSPC; n=got; for(u32 j=0;j<n;j++) memcpy(F.bb+j*PGSZ,P2V(i->pgs[k+j]&~4095ULL),PGSZ);
     if(disk_rw(LBA(b),F.bb,n*8,2)){ bfree(b,n); return -EIO; } if(ext_put(i,k,b,n)){ bfree(b,n); return -ENOMEM; }
-    for(u32 j=0;j<n;j++) if(!(i->pgs[k+j]&PM)||pg(i->pgs[k+j])->ref==1) undirty(i,k+j); k+=n; }
+    for(u32 j=0;j<n;j++) if(!(i->pgs[k+j]&PM)||pg(i->pgs[k+j])->ref==1) undirty(i,k+j); k+=n; if(left) *left-=MIN(n,*left); }
   return 0; }
-static int flush_all(int vol){ int r=0; struct inode*first=F.list,*i=first; if(i) do { if(i->nd&&(vol||!i->vol)){ int e=writeback(i); if(e) r=e; } i=i->ln; } while(i!=first); return r; }
+static int flush_some(int vol,u32*left){ int r=0; struct inode*first=F.list,*i=first; if(i) do { if(i->nd&&(vol||!i->vol)){ int e=writeback(i,left); if(e) r=e; } i=i->ln; } while(i!=first&&(!left||*left)); return r; }
+static int flush_all(int vol){ return flush_some(vol,NULL); }
 static void balance(void){ if(F.on&&!F.busy&&F.md>total_pages_count/8){ F.busy=1; flush_all(1); F.busy=0; } }   // Do not fill the memory with pages that are not written out
 // Take the contents of a system file as our own before changing it
 static int own(struct inode*i){
@@ -139,11 +141,11 @@ int fs_move(struct inode*i,int vol){
 enum { R_END, R_DIR, R_IN, R_REG, R_LNK, R_FIFO, R_HARD, R_GONE, R_ATTR };   // IN: into a system folder. GONE: a system file was deleted. ATTR: only the mode changed
 struct rec { u8 type,nlen; u16 mode; u32 nx; u64 size,mtime; u32 id,own; };   // own: user | group<<16 (0 = root, also in disks of 0.6 and older)
 static u64 sum64(const void*b,u64 n,u64 s){ const u64*p=b; for(n=(n+7)/8;n--;p++){ s=(s^*p)*0x9e3779b97f4a7c15ULL; s^=s>>29; } return s; }
-struct ms { int count,err; u64 len,sum; u32 n,k,o; struct run*mx; u32 nmx; };
+struct ms { int count,err; u8*buf; u64 cap,len,sum; u32 n,k,o; struct run*mx; u32 nmx; };
 static void mflush(struct ms*m){   // Write what was collected to the blocks that were assigned
   u32 b=(m->n+4095)/4096,at=0; memset(F.bb+m->n,0,b*4096-m->n); m->sum=sum64(F.bb,m->n,m->sum);
   while(b&&!m->err){ if(m->k>=m->nmx){ m->err=-EIO; break; } u32 t=MIN(b,m->mx[m->k].n-m->o); if(disk_rw(LBA(m->mx[m->k].blk+m->o),F.bb+at*4096,t*8,2)) m->err=-EIO; at+=t; b-=t; m->o+=t; if(m->o==m->mx[m->k].n) m->k++,m->o=0; } m->n=0; }
-static void mput(struct ms*m,const void*d,u64 n){ m->len+=n; if(m->count) return; const u8*b=d; while(n){ u32 t=MIN(n,CHUNK-m->n); memcpy(F.bb+m->n,b,t); m->n+=t; b+=t; n-=t; if(m->n==CHUNK) mflush(m); } }
+static void mput(struct ms*m,const void*d,u64 n){ if(m->buf&&m->len+n<=m->cap) memcpy(m->buf+m->len,d,n); m->len+=n; if(m->count) return; const u8*b=d; while(n){ u32 t=MIN(n,CHUNK-m->n); memcpy(F.bb+m->n,b,t); m->n+=t; b+=t; n-=t; if(m->n==CHUNK) mflush(m); } }
 static void mrec(struct ms*m,int type,const char*name,int mode,struct inode*i){ struct rec r={type,name?strlen(name):0,mode,0,0,0,0,0}; if(i){ r.own=i->uid|i->gid<<16; r.size=type==R_ATTR?0:i->size; r.mtime=type==R_ATTR?0:i->mtime; if(type==R_REG) r.nx=i->nx; if((type==R_REG||type==R_HARD)&&i->nlink>1) r.id=i->num; } mput(m,&r,sizeof r); if(name) mput(m,name,r.nlen); }
 static int saved(struct inode*i){ return !i->vol&&!i->proc&&(i->type==T_DIR||i->type==T_REG||i->type==T_LNK||i->type==T_FIFO); }
 // Mark the folders that hold changes. System contents that are not in their own place become ours. cb, if given, is told about every change
@@ -166,19 +168,45 @@ static void save_tree(struct ms*m){
       if(i->nlink>1&&i->hid==ser){ mrec(m,R_HARD,e->name,0,i); continue; } i->hid=ser; mrec(m,R_REG,e->name,i->mode&07777,i); mput(m,i->ext,i->nx*sizeof(struct ext)); continue; }
     if(s) continue; mrec(m,i->type==T_LNK?R_LNK:R_FIFO,e->name,i->mode&07777,i); if(i->type==T_LNK) mput(m,i->link,i->size); }
 }
-int fs_commit(void){
-  if(F.state==S_LIVE) return 0; if(!F.on) return -EIO; if(F.busy) return 0; F.busy=1; static struct run nx[NMX]; u32 n=0,got; int e=mark(NULL,NULL); struct sup*s=NULL;
-  if(!e) e=flush_all(0); if(e) goto out;
-  struct ms c={.count=1}; save_tree(&c); u32 nb=c.len/4096+1; for(u32 left=nb;left;left-=got){ u32 b=n<NMX?balloc(left,&got):0; if(!b){ e=-ENOSPC; goto undo; } nx[n++]=(struct run){b,got}; }
-  struct ms m={.mx=nx,.nmx=n}; save_tree(&m); if(m.n&&!m.err) mflush(&m); if((e=m.err)||(e=m.len!=c.len?-EIO:disk_flush())) goto undo;
-  s=(void*)F.bb; memset(s,0,sizeof*s); memcpy(s->magic,"LAMFS1",7); s->ver=1; s->start=F.start; s->total=F.total; s->osecs=F.osecs; s->gen=F.gen+1; s->ogen=F.ogen; s->mlen=m.len; s->msum=m.sum; s->ra=F.ra; s->rn=F.rn; s->nmx=n; s->sys=F.sys; memcpy(s->mx,nx,n*sizeof*nx); s->sum=sum64(s,4088,1);
-  if((e=disk_rw(SUP+(s->gen&1)*8,s,8,1))) goto undo;
-  F.gen++; for(u32 k=0;k<F.nmx;k++) bfree(F.mx[k].blk,F.mx[k].n); memcpy(F.mx,nx,n*sizeof*nx); F.nmx=n; F.mb=nb; memset(F.fresh,0,(F.total+7)/8);
-  for(u32 k=0;k<F.pend[1].n;k++){ struct run*r=&F.pend[1].v[k]; for(u32 b=r->blk;b<r->blk+r->n;b++) F.map[b>>3]&=~(1<<(b&7)); F.free+=r->n; }
-  struct plist t=F.pend[1]; t.n=t.sum=0; F.pend[1]=F.pend[0]; F.pend[0]=t; F.chg=0; F.fail=0; goto out;
-undo: for(u32 k=0;k<n;k++) bfree(nx[k].blk,nx[k].n);
-out: if(e){ F.since=ticks; if(!F.fail++) kprintf("disk: files could not be saved (%s)\n",e==-ENOSPC?"the disk is full":e==-ENOMEM?"out of memory":"disk error"); } F.busy=0; return e; }
-void fs_tick(int idle){ if(F.chg&&F.on&&ticks-F.since>=(F.fail?3000:idle?300:1000)) fs_commit(); }   // Save 3 seconds after a change (10 seconds when busy)
+// Saving is done in small steps, and between them the lock is free: the other cores (and with one core, the other programs) go on.
+// 1: write out changed files  2: write the index, a picture of the tree taken in one moment  3: wait for the disk, then write the cover  4: wait for the disk
+// Changes made after the picture belong to the next save. The blocks in the picture must not be used again before that, so "fresh" and "pend" start anew with it
+enum { V_NONE, V_DATA, V_INDEX, V_FLUSH, V_COVER };
+#define PIECE 8            // Blocks of the index in one step
+static void save_end(int e){
+  if(e&&S.st>V_DATA){ for(u32 k=0;k<S.hold.n;k++) pl_add(&F.pend[0],S.hold.v[k].blk,S.hold.v[k].n); S.hold.n=S.hold.sum=0; F.chg=1;
+    for(u32 k=0;k<S.n;k++) for(u32 b=S.nx[k].blk;b<S.nx[k].blk+S.nx[k].n;b++){ F.map[b>>3]&=~(1<<(b&7)); F.fresh[b>>3]&=~(1<<(b&7)); F.free++; } }
+  if(e){ F.since=ticks; if(!F.fail++) kprintf("disk: files could not be saved (%s)\n",e==-ENOSPC?"the disk is full":e==-ENOMEM?"out of memory":"disk error"); } else F.fail=0;
+  S.st=V_NONE; S.err=e; S.seq++; }
+static int index_room(u64 n){ u64 c=65536; while(c<n) c*=2; if(c>free_pages_count*PGSZ/8) return 0; u8*b=kmalloc(c); if(!b) return 0; kfree(S.buf); S.buf=b; S.cap=c; return 1; }
+static int picture(void){   // Everything up to here is in the save
+  u32 got; S.n=0; int e=mark(NULL,NULL); if(!e) e=flush_all(0); if(!e&&!S.sup&&!(S.sup=kmalloc(4096))) e=-ENOMEM; if(e) return e;
+  struct ms m={.count=1,.buf=S.buf,.cap=S.cap}; save_tree(&m); if(m.len>S.cap&&index_room(m.len+m.len/8)){ m=(struct ms){.count=1,.buf=S.buf,.cap=S.cap}; save_tree(&m); }
+  S.nb=m.len/4096+1; for(u32 left=S.nb;left;left-=got){ u32 b=S.n<NMX?balloc(left,&got):0; if(!b){ e=-ENOSPC; goto undo; } S.nx[S.n++]=(struct run){b,got}; }
+  S.at=S.k=S.o=0; S.sum=0; S.todo=(m.len+4095)/4096;
+  if(m.len<=S.cap) memset(S.buf+m.len,0,S.todo*4096ULL-m.len);
+  else { struct ms w={.mx=S.nx,.nmx=S.n}; save_tree(&w); if(w.n&&!w.err) mflush(&w); if((e=w.err)||(e=w.len!=m.len?-EIO:0)) goto undo; S.sum=w.sum; S.at=S.todo; }   // Too little memory to hold it: write it at once
+  struct sup*s=S.sup; memset(s,0,sizeof*s); memcpy(s->magic,"LAMFS1",7); s->ver=1; s->start=F.start; s->total=F.total; s->osecs=F.osecs; s->gen=F.gen+1; s->ogen=F.ogen; s->mlen=m.len; s->ra=F.ra; s->rn=F.rn; s->nmx=S.n; s->sys=F.sys; memcpy(s->mx,S.nx,S.n*sizeof*S.nx);
+  struct plist t=S.hold; S.hold=F.pend[0]; F.pend[0]=t; memset(F.fresh,0,(F.total+7)/8); F.chg=0; return 0;
+undo: for(u32 k=0;k<S.n;k++) bfree(S.nx[k].blk,S.nx[k].n); return e; }
+static void save_step(void){
+  int e; switch(S.st){
+  case V_NONE: S.st=V_DATA; S.left=F.nd/64+2;   // No more rounds than this, or someone who keeps writing would hold it up forever
+    /* fall through */
+  case V_DATA: F.busy=1; if(F.nd>64&&S.left){ S.left--; u32 n=64; e=flush_some(0,&n); F.busy=0; if(!e) return; F.busy=1; } e=picture(); F.busy=0; if(e) save_end(e); else S.st=V_INDEX; return;
+  case V_INDEX: if(S.at<S.todo){ u32 n=MIN(MIN(PIECE,S.todo-S.at),S.nx[S.k].n-S.o); u8*b=S.buf+S.at*4096ULL; S.sum=sum64(b,MIN(n*4096ULL,S.sup->mlen-S.at*4096ULL),S.sum); if(disk_rw(LBA(S.nx[S.k].blk+S.o),b,n*8,2)){ save_end(-EIO); return; } S.at+=n; S.o+=n; if(S.o==S.nx[S.k].n) S.k++,S.o=0; if(S.at<S.todo) return; }
+    disk_flush_go(); S.st=V_FLUSH; return;
+  case V_FLUSH: if(!disk_flush_done()) return; S.sup->msum=S.sum; S.sup->sum=sum64(S.sup,4088,1); if((e=disk_flush_end())||(e=disk_rw(SUP+(S.sup->gen&1)*8,S.sup,8,2))){ save_end(e); return; } disk_flush_go(); S.st=V_COVER; return;
+  case V_COVER: if(!disk_flush_done()) return; if((e=disk_flush_end())){ save_end(e); return; }
+    F.gen++; for(u32 k=0;k<F.nmx;k++) pl_add(&S.hold,F.mx[k].blk,F.mx[k].n); memcpy(F.mx,S.nx,S.n*sizeof*S.nx); F.nmx=S.n; F.mb=S.nb;
+    for(u32 k=0;k<F.pend[1].n;k++){ struct run*r=&F.pend[1].v[k]; for(u32 b=r->blk;b<r->blk+r->n;b++) F.map[b>>3]&=~(1<<(b&7)); F.free+=r->n; }
+    struct plist t=F.pend[1]; t.n=t.sum=0; F.pend[1]=S.hold; S.hold=t; save_end(0); } }
+// Save now. wait: others may run meanwhile. Only for callers that are not in the middle of something
+static int save(int wait){
+  if(F.state==S_LIVE) return 0; if(!F.on) return -EIO; if(F.busy) return 0; u32 want=S.seq+(S.st>V_DATA?2:1);   // One that is on its way already may miss the last changes
+  for(;;){ save_step(); if((i32)(S.seq-want)>=0) return S.err; if(!wait) continue; if(S.st>=V_FLUSH&&!disk_flush_done()){ current->hot=0; schedule(); } krelax(); } }
+int fs_commit(void){ return save(0); }
+void fs_tick(int idle){ if(F.on&&!F.busy&&(S.st||(F.chg&&ticks-F.since>=(F.fail?3000:idle?300:1000)))) save_step(); }   // Save 3 seconds after a change (10 seconds when busy)
 
 // ---- Loading ----
 struct rd { struct sup*s; u64 pos,sum; u32 n,at; int err; };   // n: size of the current chunk at: position in it
@@ -280,12 +308,12 @@ void fs_mount(void){
   mount_(); if(!F.on||disk_rw(SETUP,F.bb,1,0)||memcmp(F.bb,"LAMSET1\n",8)) return; char t[505]; memcpy(t,F.bb+8,504); t[504]=0; put_file("etc/setup",T_REG,0600,NULL); struct inode*i; if(namei(root,"etc/setup",0,&i)) return; int n=strlen(t),ok=inode_write(i,t,0,n)==n; iput(i); F.chg=1;
   if(ok&&!fs_commit()){ memset(F.bb,0,512); disk_rw(SETUP,F.bb,1,1); } }
 void fs_confirm(void){ if(F.state==S_WAIT) begin(); }
-int fs_sync(void){ if(F.state==S_FULL) begin(); return fs_commit(); }
+int fs_sync(void){ if(F.state==S_FULL) begin(); return save(1); }
 void fs_good(void){ if(F.good) return; F.good=1; if(F.tries) req_put(F.tries=0,0); }   // Got as far as waiting for input = the start is complete
-u64 fs_free(u64*total){ if(!F.on) return 0; *total=F.total; u32 u=F.nd+reserve(),p=F.pend[0].sum+F.pend[1].sum,k=2*F.mb+2,f=F.free+(p>k?p-k:0); return f>u?f-u:0; }   // p: deleted, but still used by the previous save. room() frees it when space runs low
-int fs_info(char*b,int n){ u64 t=0,f=fs_free(&t); if(F.on) mark(NULL,NULL); return ksnprintf(b,n,"state %s\ntotal %lu\nfree %lu\nchanged %u\nunsaved %d\nsaves %lu\nkept %u\npackages %u\n",sname[F.state],t*4,f*4,F.sys-F.pkg,F.chg,F.gen,F.rn*4,F.pkg); }
+u64 fs_free(u64*total){ if(!F.on) return 0; *total=F.total; u32 u=F.nd+reserve(),p=F.pend[0].sum+F.pend[1].sum+S.hold.sum,k=2*F.mb+2,f=F.free+(p>k?p-k:0); return f>u?f-u:0; }   // p: deleted, but still used by the previous save. room() frees it when space runs low
+int fs_info(char*b,int n){ u64 t=0,f=fs_free(&t); if(F.on) mark(NULL,NULL); return ksnprintf(b,n,"state %s\ntotal %lu\nfree %lu\nchanged %u\nunsaved %d\nsaves %lu\nkept %u\npackages %u\n",sname[F.state],t*4,f*4,F.sys-F.pkg,F.chg||S.st,F.gen,F.rn*4,F.pkg); }
 struct chg { char*b; int n,max; }; static void add_chg(struct inode*d,const char*nm,int how,void*a){ struct chg*c=a; if(c->n>c->max-1400) return; c->b[c->n]=how; c->b[c->n+1]=' '; int l=inode_path(d,c->b+c->n+2,1000); if(l<0) return; int k=c->n+2+l-1; if(k>c->n+3) c->b[k++]='/'; strcpy(c->b+k,nm); k+=strlen(nm); c->b[k++]='\n'; c->n=k; }
 int fs_changes(char*b,int max){ struct chg c={b,0,max}; mark(add_chg,&c); return c.n; }
 int fs_cmd(const char*s){
   if(F.state==S_LIVE||F.state==S_NONE) return -ENODEV; if(!strncmp(s,"safe",4)){ req_put(0,2); F.tries=0; return 0; } if(!strncmp(s,"reset",5)){ if(F.state!=S_OK&&F.state!=S_SAFE) return -EIO; req_put(0,1); F.tries=0; return 0; }
-  if(!strncmp(s,"erase",5)){ F.on=0; F.state=S_BAD; memset(F.bb,0,CHUNK); u32 a=F.start?F.start:BOOT->data_lba,n=F.osecs?F.osecs:BOOT->data_secs; disk_rw(a,F.bb,1,1); disk_rw(a+n/2,F.bb,1,1); return disk_rw(SUP,F.bb,REQ+1-SUP,1); } return -EINVAL; }
+  if(!strncmp(s,"erase",5)){ if(F.on) fs_commit(); F.on=0; F.state=S_BAD; memset(F.bb,0,CHUNK); u32 a=F.start?F.start:BOOT->data_lba,n=F.osecs?F.osecs:BOOT->data_secs; disk_rw(a,F.bb,1,1); disk_rw(a+n/2,F.bb,1,1); return disk_rw(SUP,F.bb,REQ+1-SUP,1); } return -EINVAL; }

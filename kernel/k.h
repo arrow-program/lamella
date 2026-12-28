@@ -63,13 +63,13 @@ void *kmalloc(u64); void kfree(void*);
 
 struct inode;
 struct vma { u64 start,end; int prot,flags; struct inode *ino; u64 off, fend; struct vma *next; };
-struct mm { u64 cr3; int refs; struct vma *vmas; u64 brk0, brk; };
+struct mm { u64 cr3; int refs; struct vma *vmas, *hint; u64 brk0, brk, rss; };   // hint: the area found last  rss: how many pages it has
 enum { PROT_R=1, PROT_W=2, PROT_X=4, MAP_SHARED=1, MAP_PRIVATE=2, MAP_FIXED=0x10, MAP_ANON=0x20, MAP_NOREPLACE=0x100000, MAP_RO=1<<30 };   // MAP_RO: shared, from a file opened only for reading. It never becomes writable
 struct mm *mm_new(void); struct mm *mm_fork(struct mm*); void mm_put(struct mm*); void mm_switch(struct mm*);
 i64 mm_map(struct mm*, u64 addr, u64 len, int prot, int flags, struct inode*, u64 off, u64 fend);
 int mm_unmap(struct mm*, u64 s, u64 e); int mm_protect(struct mm*, u64 s, u64 e, int prot);
 struct vma *mm_find(struct mm*, u64 a); int mm_fault(struct mm*, u64 va, int write, int exec);
-u64 mm_phys(struct mm*, u64 va); u64 mm_rss(struct mm*);
+u64 mm_phys(struct mm*, u64 va); void mm_zap(struct mm*, u64 s, u64 e);
 int copy_from_user(void*, u64, u64); int copy_to_user(u64, const void*, u64); i64 str_from_user(char*, u64, u64 max);
 int zero_user(u64, u64);
 
@@ -114,7 +114,7 @@ struct task { struct task *next; int pid, tgid, pgid, sid, tty, state, live, cod
   u64 pending, blocked, saved_mask; int has_saved, stopsig, stop_reported, killed, group_code, in_group_exit;
   u64 fs, gs, clear_tid, alt_sp, alt_size; int alt_flags; struct task *vfork_parent; int vforked; u64 alarm;
   u64 utime, stime, cutime, start; char name[16]; char cmd[256], exe[512]; int cmdlen;
-  u32 uid, euid, suid, fsuid, gid, egid, sgid, fsgid, grp[32]; int ngrp, nnp, on, last; u8 fpu[832+64]; };   // Who runs it. Files are checked with fsuid and fsgid. on: the core it runs on right now + 1  last: the one it ran on last  nnp: no new privileges (setuid programs do not change the user)
+  u32 uid, euid, suid, fsuid, gid, egid, sgid, fsgid, grp[32]; int ngrp, nnp, on, last; struct task *rn, *rp, *wn, *wp, *tn, *tp; int rq, wq; u64 keys; u8 fpu[832+64]; };   // Who runs it. Files are checked with fsuid and fsgid. on: the core it runs on right now + 1  last: the one it ran on last  nnp: no new privileges (setuid programs do not change the user)  rn,rp,rq / wn,wp,wq / tn,tp: places in the lists of who can run, who waits for what, and who waits for a time (kernel/proc.c)  keys: what a poll waits for
 #define KSTK 2     // Kernel stack of each process: 16KB
 extern struct task *current, *tasks; extern u64 ticks; extern u64 ticks_was;
 #define EVERY(n) (ticks/(n)!=ticks_was/(n))   // At a tick: did a multiple of n just go by? (ticks can move by more than 1)
@@ -124,8 +124,10 @@ extern struct task *current, *tasks; extern u64 ticks; extern u64 ticks_was;
 extern int fpu_n; void fpu_init(void); void fpu_reset(void);
 static inline void fpu_save(void*p){ if(fpu_n>512) __asm__ volatile("xsave64 (%0)"::"r"(p),"a"(7),"d"(0):"memory"); else __asm__ volatile("fxsave64 (%0)"::"r"(p):"memory"); }
 static inline void fpu_load(void*p){ if(fpu_n>512) __asm__ volatile("xrstor64 (%0)"::"r"(p),"a"(7),"d"(0):"memory"); else __asm__ volatile("fxrstor64 (%0)"::"r"(p):"memory"); }
-void sched_init(void); void schedule(void); void sched_fair(void); extern int resched; int sleep_on(void *chan, u64 deadline); int sleep_ns(void *chan, u64 ns); void timer_arm(void); void wakeup(void*); int wakeup_n(void*, int);
-void poll_wake(void); extern int poll_chan;
+void sched_init(void); void schedule(void); void sched_fair(void); extern int resched; int sleep_on(void *chan, u64 deadline); int sleep_ns(void *chan, u64 ns); int poll_sleep(u64 ns); void set_run(struct task*); extern struct task *timed; void timer_arm(void); void wakeup(void*); int wakeup_n(void*, int);
+void poll_wake(void); void poll_poke(const void*); void poll_wake_on(const void*); extern int poll_chan; extern u64 poll_keys;
+// Whoever polls notes a bit for each thing that is looked at. Something that happens to one thing then wakes only those with its bit (two things may share a bit: then somebody looks once too often)
+static inline u64 poll_key(const void*p){ return 1ULL<<((u64)p*0x9e3779b97f4a7c15ULL>>58); }
 i64 do_clone(struct regs*, u64 flags, u64 stack, u64 ptid, u64 ctid, u64 tls); void do_exit(int code) __attribute__((noreturn));
 void do_exit_group(int code) __attribute__((noreturn)); i64 do_wait(int pid, u64 ustat, int opt, u64 ru);
 i64 do_execve(struct regs*, const char *path, u64 uargv, u64 uenvp); void start_init(void);
@@ -155,7 +157,7 @@ enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE, IE_UP };
 extern int in_open, kmods; void in_push(int type, int code, int x, int y); int in_ready(void); i64 in_read(u64, u64, int); int in_start(void); void in_stop(void); void in_tick(int force); extern u64 in_poll; void mouse_byte(u8);
 void con_init(void); void con_write(const char*, u64); void tty_input(int c); i64 tty_read(struct tty*, u64, u64, int nonblock); i64 tty_write(struct tty*, u64, u64, int nonblock);
 int tty_poll(struct tty*); i64 tty_ioctl(struct tty*, u64, u64); void kbd_irq(void); void serial_irq(void); extern int keymap_jp;
-int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush later */ int disk_flush(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; struct dinfo { u32 unit, secs; char where[24], model[41]; }; int disk_nth(int n, struct dinfo*, int pick); int hda_find(void); int hda_match(u32 lba, const void *want, void *buf); int hda_unit(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
+int disk_rw(u32 lba, void*, u32 n, int write); /* write: 1=make sure it is written 2=disk_flush_go later */ void disk_flush_go(void); int disk_flush_done(void); int disk_flush_end(void); int hdb_find(void); int hdb_read(u32 lba, void*, u32 n); extern u32 hdb_secs, hda_secs; struct dinfo { u32 unit, secs; char where[24], model[41]; }; int disk_nth(int n, struct dinfo*, int pick); int hda_find(void); int hda_match(u32 lba, const void *want, void *buf); int hda_unit(void); int hda_read(u32 lba, void*, u32 n); void poweroff(void); void reboot(void);
 struct bootinfo { u32 ne820, initrd, initrd_size, data_lba, data_secs, slot, flags, slot_lba[2], slot_secs, mark, pad; u64 t[5]; u8 gap[40]; /* from here on only with BF_EFI */ u32 efi, fmt; u64 fb; u32 w, h, line, z; u64 rsdp; };
 enum { BF_TRIAL=1, BF_ONCE=2, BF_FELL=4, BF_LIVE=8, BF_ESC=16, BF_EFI=32 };   // Trying / Shift, just once / the new version failed, went back / from a CD / Esc on the start screen / started by UEFI (boot/efi.c)
 struct uhdr { char magic[8]; u32 build, proto, ksecs, isecs, ibytes, sum; u8 sha[32]; char ver[16], note[256]; u8 sig[64]; u32 skip, fs, splash, test; u8 pad[96]; };   // skip: groups left out (user/upd.h) fs: save format it can read (0=up to 0.3 1=kernel/disk.c) splash: knows the start screen test: for tests
@@ -168,7 +170,7 @@ void trap_init(void); void set_kstack(u64);
 // ---- nic.c / net.c / rand.c ----
 extern u32 nic_pci, nic_rx, nic_tx, nic_drop; extern u8 nic_mac[6]; extern const char *nic_name; int nic_id(u32 id); int nic_init(void); int nic_link(void); void nic_send(const void*, u32 n); void nic_poll(void (*in)(u8*, u32));
 struct sock; struct msg { u64 name; u32 nlen, p; u64 iov, niov, ctl, cl; u32 fl, p2; };   // Same layout as msghdr in Linux
-void net_init(void); void net_tick(void); void net_poll(void); int net_info(char*, int); int net_resolv(char*, int); int net_cons(char*, int); i64 net_mon(u64 *pos, u64, u64 n); int net_cmd(const char*);
+void net_init(void); void net_tick(void); void net_poll(void); extern u64 net_next; extern int net_cpu; int net_info(char*, int); int net_resolv(char*, int); int net_cons(char*, int); i64 net_mon(u64 *pos, u64, u64 n); int net_cmd(const char*);
 struct sock *sock_new(int type, int proto, int *err); void sock_close(struct sock*); i64 sock_connect(struct sock*, u64, u32, int nb); int sock_poll(struct sock*); i64 sock_rw(struct sock*, u64, u64, int nb, int w);
 i64 sock_send(struct sock*, u64 um, struct msg*, int fl, int nb); i64 sock_recv(struct sock*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 sock_ctl(struct sock*, int nr, u64, u64, u64, u64, int nb);
 extern u8 sys_missing[64];
@@ -182,14 +184,14 @@ int fd_alloc(struct file*, int cloexec); int fd_link(const char *path, char*, in
 void krand(void*, u64); void rand_mix(u64);
 
 // ---- sd.c: SATA and NVMe disks ----
-extern u32 ahci_pcis[4], nvme_pcis[8]; extern int ahci_n, nvme_n, sd_n; void sd_scan(void); int sd_rw(int u, u32 lba, void*, u32 n, int write); int sd_flush(int u); u32 sd_size(int u); void sd_name(int u, char*, int, char*, int); const char *sd_kind(int u); void sd_stop(void);
+extern u32 ahci_pcis[4], nvme_pcis[8]; extern int ahci_n, nvme_n, sd_n; void sd_scan(void); int sd_rw(int u, u32 lba, void*, u32 n, int write); int sd_flush_go(int u); int sd_flush_done(int u); int sd_flush_end(int u); u32 sd_size(int u); void sd_name(int u, char*, int, char*, int); const char *sd_kind(int u); void sd_stop(void);
 #ifdef PROF
 void sym_name(u64, char*, int); void prof_dump(void);
 #endif
 // ---- smp.c ----
 enum { MAXCPU=32, IPI_TLB=49, IPI_RUN=50, IPI_TICK=51, IPI_SPUR=63, VECS=64 };   // Numbers of interrupts after those of the devices (32-47). 39 and 47 also come when a device changed its mind
 struct cpu { u64 kstack, user, id, toff; struct task *cur, *idlet; struct mm *mm; volatile int flush, idle; u64 idle_top, ut, tick, armed; };   // entry.S uses the first two  toff: what to add to its counter to get that of the first core  cur: what runs on it  idlet: what runs when there is nothing  mm: the memory it sees  flush: it has to forget old addresses  idle: 1 it sleeps, 2 it waits awake  ut: ticks spent in programs  tick: when its next tick is due  armed: when its timer rings
-extern struct cpu cpus[MAXCPU]; extern int ncpu, cpu, smp_on; int klock(void); void kunlock(void); void krelax(void); int smp_irq(int vec); void smp_kick(struct task*); void smp_balance(void); int smp_shared(struct mm*); void smp_flush(struct mm*); u64 smp_rate(void); void core_tick(int on); void smp_first(void); void smp_start(void);
+extern struct cpu cpus[MAXCPU]; extern int ncpu, nrun, cpu, smp_on; extern volatile int smp_probe; /* nrun: how many cores run programs */ int klock(void); void kunlock(void); void krelax(void); int smp_irq(int vec); void smp_kick(struct task*); void smp_balance(void); int smp_shared(struct mm*); void smp_flush(struct mm*); u64 smp_rate(void); void core_tick(int on); void smp_first(void); void smp_start(void);
 void idle_main(void); void sched_idle(void); void finish_switch(void); void cpu_setup(int c); int lapic_on(int first); int lapic_x2(void); u32 lapic_r(int); void lapic_w(int, u32); u32 lapic_id(void); u32 lapic_timer(void); int acpi_cpus(u32*, int max); void fs_tick(int idle);
 // ---- shm.c ----
 i64 shm_get(int key, u64 size, int fl); i64 shm_at(int id, u64 at, int fl); i64 shm_dt(u64 at); i64 shm_ctl(int id, int cmd, u64 u); void shm_sweep(void);

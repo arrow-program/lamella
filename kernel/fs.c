@@ -53,20 +53,20 @@ static void cpuid(u32 l,u32*r){ __asm__("cpuid":"=a"(r[0]),"=b"(r[1]),"=c"(r[2])
 static int cpuinfo(char*b,int max,int c){   // What this CPU really has. Start scripts and programs look for names in "flags"
   static const struct { u8 w,bit,avx; const char*n; } f[]={{0,0,0,"fpu"},{0,4,0,"tsc"},{0,5,0,"msr"},{0,6,0,"pae"},{0,8,0,"cx8"},{0,9,0,"apic"},{0,11,0,"sep"},{0,13,0,"pge"},{0,15,0,"cmov"},{0,16,0,"pat"},{0,19,0,"clflush"},{0,23,0,"mmx"},{0,24,0,"fxsr"},{0,25,0,"sse"},{0,26,0,"sse2"},{3,11,0,"syscall"},{3,20,0,"nx"},{3,29,0,"lm"},{1,0,0,"pni"},{1,1,0,"pclmulqdq"},{1,9,0,"ssse3"},{1,12,1,"fma"},{1,13,0,"cx16"},{1,19,0,"sse4_1"},{1,20,0,"sse4_2"},{1,22,0,"movbe"},{1,23,0,"popcnt"},{1,25,0,"aes"},{1,26,1,"xsave"},{1,28,1,"avx"},{1,29,1,"f16c"},{1,30,0,"rdrand"},{4,0,0,"lahf_lm"},{4,5,0,"abm"},{2,3,0,"bmi1"},{2,5,1,"avx2"},{2,8,0,"bmi2"},{2,9,0,"erms"},{2,18,0,"rdseed"},{2,19,0,"adx"},{2,29,0,"sha_ni"}};
   u32 a[4],v[4],x[4],s[4]={0},e[4],w[5]; char ven[13]={0},name[49]={0}; cpuid(0,v); memcpy(ven,&v[1],4); memcpy(ven+4,&v[3],4); memcpy(ven+8,&v[2],4); cpuid(1,a); if(v[0]>=7) cpuid(7,s); cpuid(0x80000000,x); cpuid(0x80000001,e); if(x[0]>=0x80000004) for(int i=0;i<3;i++) cpuid(0x80000002+i,x),memcpy(name+i*16,x,16); w[0]=a[3]; w[1]=a[2]; w[2]=s[1]; w[3]=e[3]; w[4]=e[2];
-  int fam=a[0]>>8&15,mod=a[0]>>4&15; if(fam==6||fam==15) mod|=a[0]>>12&0xf0; if(fam==15) fam+=a[0]>>20&255; char*nm=name; while(*nm==' ') nm++; int n=ksnprintf(b,max,"processor\t: %d\nvendor_id\t: %s\ncpu family\t: %d\nmodel\t\t: %d\nmodel name\t: %s\nstepping\t: %d\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\ncpu cores\t: %d\nflags\t\t:",c,ven,fam,mod,*nm?nm:"x86-64 CPU",a[0]&15,ncpu,c,ncpu);
+  int fam=a[0]>>8&15,mod=a[0]>>4&15; if(fam==6||fam==15) mod|=a[0]>>12&0xf0; if(fam==15) fam+=a[0]>>20&255; char*nm=name; while(*nm==' ') nm++; int n=ksnprintf(b,max,"processor\t: %d\nvendor_id\t: %s\nrun family\t: %d\nmodel\t\t: %d\nmodel name\t: %s\nstepping\t: %d\nphysical id\t: 0\nsiblings\t: %d\ncore id\t\t: %d\nrun cores\t: %d\nflags\t\t:",c,ven,fam,mod,*nm?nm:"x86-64 CPU",a[0]&15,nrun,c,nrun);
   for(int i=0;i<(int)(sizeof f/sizeof*f);i++) if((w[f[i].w]>>f[i].bit&1)&&(!f[i].avx||(a[2]>>27&1))) n+=ksnprintf(b+n,max-n," %s",f[i].n); return n+ksnprintf(b+n,max-n,"\n\n"); }
 static int proc_text(struct inode*i,char*b,int max){
   struct task*t=i->pid?find_task(i->pid):NULL; if(i->proc>=20&&!t) return -ESRCH;
   static const char st[]="RSTZ"; u64 up=now_ns(); int n=0;
-  int state=t?(t->state==RUN?'R':st[t->state]):0; u64 rss=t&&t->mm?mm_rss(t->mm):0,vs=0; if(t&&t->mm) for(struct vma*v=t->mm->vmas;v;v=v->next) vs+=v->end-v->start;
+  int state=t?(t->state==RUN?'R':st[t->state]):0; u64 rss=t&&t->mm?t->mm->rss:0,vs=0; if(t&&t->mm) for(struct vma*v=t->mm->vmas;v;v=v->next) vs+=v->end-v->start;
   switch(i->proc){
   case 10: return ksnprintf(b,max,"MemTotal:       %8lu kB\nMemFree:        %8lu kB\nMemAvailable:   %8lu kB\nBuffers:               0 kB\nCached:         %8lu kB\nSwapCached:            0 kB\nShmem:                 0 kB\nSReclaimable:          0 kB\nSwapTotal:             0 kB\nSwapFree:              0 kB\n",total_pages_count*4,free_pages_count*4,(free_pages_count+fs_cached())*4,fs_cached()*4);
   case 11: return ksnprintf(b,max,"%lu.%02lu 0.00\n",up/1000000000,up/10000000%100);
   case 12: return ksnprintf(b,max,"Lamella version %s (Linux ABI 6.1.0 compatible)\n",VERSION);
   case 13: return ksnprintf(b,max,"lamfs / lamfs rw 0 0\nproc /proc proc rw 0 0\ndevfs /dev devfs rw 0 0\ntmpfs /tmp tmpfs rw 0 0\n");
-  case 14: for(int c=0;c<ncpu&&max-n>1600;c++) n+=cpuinfo(b+n,max-n,c); return n;
+  case 14: for(int c=0;c<nrun&&max-n>1600;c++) n+=cpuinfo(b+n,max-n,c); return n;
   case 15: return ksnprintf(b,max,"0.00 0.00 0.00 1/1 1\n");
-  case 16: { u64 u=0,s=0; for(struct task*q=tasks;q;q=q->next) u+=q->utime,s+=q->stime; u64 all=ticks*ncpu; n=ksnprintf(b,max,"cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n",u,s,all>u+s?all-u-s:0); for(int c=0;c<ncpu;c++){ u64 a=cpus[c].ut,k=c?0:s; n+=ksnprintf(b+n,max-n,"cpu%d %lu 0 %lu %lu 0 0 0 0 0 0\n",c,a,k,ticks>a+k?ticks-a-k:0); } return n+ksnprintf(b+n,max-n,"btime %lu\n",(wall_ns()-up)/1000000000); }
+  case 16: { u64 u=0,s=0; for(struct task*q=tasks;q;q=q->next) u+=q->utime,s+=q->stime; u64 all=ticks*nrun; n=ksnprintf(b,max,"cpu  %lu 0 %lu %lu 0 0 0 0 0 0\n",u,s,all>u+s?all-u-s:0); for(int c=0;c<nrun;c++){ u64 a=cpus[c].ut,k=c?0:s; n+=ksnprintf(b+n,max-n,"cpu%d %lu 0 %lu %lu 0 0 0 0 0 0\n",c,a,k,ticks>a+k?ticks-a-k:0); } return n+ksnprintf(b+n,max-n,"btime %lu\n",(wall_ns()-up)/1000000000); }
   case 18: for(int k=0;k<512;k++) if(sys_missing[k>>3]>>(k&7)&1) n+=ksnprintf(b+n,max-n,"%d\n",k); return n;
   case 17: return ksnprintf(b,max,"\tlamfs\nnodev\tproc\nnodev\ttmpfs\n");
   case 20: return ksnprintf(b,max,"%d (%s) %c %d %d %d 1025 0 0 0 0 0 0 %lu %lu 0 0 20 0 %d 0 %lu %lu %lu 18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n",t->pid,t->name,state,t->parent?t->parent->pid:0,t->pgid,t->sid,t->utime,t->stime,t->live,t->start,vs,rss);
@@ -131,7 +131,7 @@ int inode_path(struct inode*d,char*out,int max){
 struct file *file_new(void){ struct file*f=kmalloc(sizeof*f); if(f) f->refs=1; return f; }
 void file_put(struct file*f){
   if(!f||--f->refs) return; if(f->watched) ev_forget(f); if(f->ev) ev_close(f->ev);
-  if(f->pipe){ struct pipe*p=f->pipe; if(f->wr) p->writers--; if(f->wr!=1) p->readers--; wakeup(p); poll_wake(); if(!p->readers&&!p->writers){ if(f->ino) f->ino->pipe=NULL; kfree(p->buf); kfree(p); } }
+  if(f->pipe){ struct pipe*p=f->pipe; if(f->wr) p->writers--; if(f->wr!=1) p->readers--; wakeup(p); poll_wake_on(p); if(!p->readers&&!p->writers){ if(f->ino) f->ino->pipe=NULL; kfree(p->buf); kfree(p); } }
   if(f->tty){ if(f->ino->dev==DEV_PTMX) ptmx_close(f->tty); else pts_close(f->tty); } if(f->ino&&f->ino->dev==DEV_INPUT&&f->wr) in_stop();
   if(f->sk) sock_close(f->sk); if(f->ux) ux_close(f->ux); iput(f->ino); if(f->text) kfree(f->text); kfree(f);
 }
@@ -148,7 +148,7 @@ static int fifo_open(struct file*f){
   struct inode*i=f->ino; struct pipe*p=i->pipe; int m=f->flags&3;
   if(m==1&&(f->flags&O_NONBLOCK)&&(!p||!p->readers)) return -ENXIO;
   if(!p){ p=kmalloc(sizeof*p); if(!p) return -ENOMEM; p->buf=kmalloc(PIPESZ); if(!p->buf){ kfree(p); return -ENOMEM; } i->pipe=p; }
-  f->pipe=p; f->wr=m; if(m) p->writers++; if(m!=1) p->readers++; wakeup(p); poll_wake(); if(f->flags&O_NONBLOCK) return 0;
+  f->pipe=p; f->wr=m; if(m) p->writers++; if(m!=1) p->readers++; wakeup(p); poll_wake_on(p); if(f->flags&O_NONBLOCK) return 0;
   while(m==0?!p->writers&&p->r==p->w:m==1&&!p->readers) if(sleep_on(p,0)==-EINTR) return -EINTR;
   return 0; }
 static int fd_path(const char*p){   // The number that /dev/fd/3 or /dev/stdin points to. -1 if it is something else
@@ -191,7 +191,7 @@ static i64 pipe_read(struct file*f,u64 u,u64 n){
   struct pipe*p=f->pipe; if(!n) return 0;
   while(p->r==p->w){ if(!p->writers) return 0; if(f->flags&O_NONBLOCK) return -EAGAIN; if(sleep_on(p,0)==-EINTR) return -ERESTART; }
   u64 k=0; while(k<n&&p->r!=p->w){ u32 o=p->r%PIPESZ; u64 m=MIN(MIN(n-k,p->w-p->r),PIPESZ-o); if(copy_to_user(u+k,p->buf+o,m)) return -EFAULT; p->r+=m; k+=m; }
-  wakeup(p); poll_wake(); return k;
+  wakeup(p); poll_wake_on(p); return k;
 }
 static i64 pipe_write(struct file*f,u64 u,u64 n){
   struct pipe*p=f->pipe; u64 k=0;
@@ -199,7 +199,7 @@ static i64 pipe_write(struct file*f,u64 u,u64 n){
     if(!p->readers){ send_sig(current,SIGPIPE); return k?(i64)k:-EPIPE; }
     u32 room=PIPESZ-(p->w-p->r);
     if(!room||(n<=4096&&room<n-k)){ if(f->flags&O_NONBLOCK) return k?(i64)k:-EAGAIN; if(sleep_on(p,0)==-EINTR) return k?(i64)k:-ERESTART; continue; }
-    u32 o=p->w%PIPESZ; u64 m=MIN(MIN(n-k,room),PIPESZ-o); if(copy_from_user(p->buf+o,u+k,m)) return k?(i64)k:-EFAULT; p->w+=m; k+=m; wakeup(p); poll_wake();
+    u32 o=p->w%PIPESZ; u64 m=MIN(MIN(n-k,room),PIPESZ-o); if(copy_from_user(p->buf+o,u+k,m)) return k?(i64)k:-EFAULT; p->w+=m; k+=m; wakeup(p); poll_wake_on(p);
   }
   return k;
 }
@@ -254,7 +254,7 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   kfree(b); if(off<0) f->pos+=k; return k?(i64)k:r;
 }
 int file_poll(struct file*f){
-  if(f->pipe){ struct pipe*p=f->pipe; if(f->wr==2) return 4|(p->r!=p->w?1:0); if(f->wr) return !p->readers?8:(PIPESZ-(p->w-p->r)>=4096?4:0); return (p->r!=p->w?1:0)|(!p->writers?16:0); }
+  if(f->pipe){ struct pipe*p=f->pipe; poll_keys|=poll_key(p); if(f->wr==2) return 4|(p->r!=p->w?1:0); if(f->wr) return !p->readers?8:(PIPESZ-(p->w-p->r)>=4096?4:0); return (p->r!=p->w?1:0)|(!p->writers?16:0); }
   switch(f->ino->dev){ case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); return t?tty_poll(t):16; } case DEV_PTMX: return ptmx_poll(f->tty); case DEV_INPUT: return in_ready(); case DEV_EVENT: return ev_poll(f->ev); case DEV_SOCK: return f->ux?ux_poll(f->ux):sock_poll(f->sk); } return 5;
 }
 struct dent { u64 ino; i64 off; u16 len; u8 type; char name[]; } __attribute__((packed));

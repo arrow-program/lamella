@@ -1,1 +1,1 @@
-Fixes a freeze after a restart in VirtualBox with more than one core. From 0.8: much smoother video, all cores and AVX, UEFI, SATA and NVMe.
+Web pages open faster, saving no longer holds up everything else, and VirtualBox no longer freezes when all cores are busy. From 0.8: much smoother video, all cores and AVX, UEFI, SATA and NVMe.

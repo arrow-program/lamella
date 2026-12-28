@@ -63,15 +63,15 @@ i64 wall_adj; u64 wall_ns(void){ return wall0*1000000000ULL+now_ns()+wall_adj; }
 u64 ticks_was; static i64 owed; static u64 next_tick,armed; static int shot;   // armed: when the shortened tick comes
 // With several cores, each has its own timer for short waits and the first one keeps its steady ticks. Setting the old timer takes 0.2 ms inside some virtual machines, and all cores would wait for that
 static void core_arm(void){
-  struct cpu*c=&cpus[cpu]; u64 n=now_ns(),m=c->tick?c->tick:~0ULL; for(struct task*t=tasks;t;t=t->next) if(t->state==SLEEP&&t->wns&&t->wns<m) m=t->wns; if(in_poll&&in_poll<m) m=in_poll; if(m==~0ULL||(c->armed>n&&c->armed<=m+20000)) return;
+  struct cpu*c=&cpus[cpu]; u64 n=now_ns(),m=c->tick?c->tick:~0ULL; for(struct task*t=timed;t;t=t->tn) if(t->state==SLEEP&&t->wns&&t->wns<m) m=t->wns; if(in_poll&&in_poll<m) m=in_poll; if(net_next&&net_next<m&&(net_cpu==cpu||ncpu<2)) m=net_next; if(m==~0ULL||(c->armed>n&&c->armed<=m+20000)) return;
   c->armed=m; u64 d=m>n?MIN(m-n,1000000000/HZ):0; lw(0x380,MAX(MAX(d,10000)*smp_rate()/1000000000,1)); }
 void core_tick(int on){ struct cpu*c=&cpus[cpu]; if(!cpu) return; c->tick=on?now_ns()+1000000000/HZ:0; if(on) core_arm(); }   // The other cores need ticks only while they run something. One that is already on its way does no harm
 static int core_timer(void){ struct cpu*c=&cpus[cpu]; u64 n=now_ns(); c->armed=0; int full=c->tick&&n+50000>=c->tick; if(full) c->tick=n+1000000000/HZ;
-  for(struct task*t=tasks;t;t=t->next) if(t->state==SLEEP&&t->wns&&n>=t->wns){ t->timedout=1; t->state=RUN; t->hot=1; resched=1; smp_kick(t); } if(in_poll&&n>=in_poll) in_tick(0); core_arm(); return full; }
+  for(struct task*t=timed;t;t=t->tn) if(t->state==SLEEP&&t->wns&&n>=t->wns){ t->timedout=1; set_run(t); t->hot=1; resched=1; smp_kick(t); } if(in_poll&&n>=in_poll) in_tick(0); if(net_next&&n>=net_next) net_poll(); core_arm(); return full; }
 static void pit(u32 n){ if(lhz){ lw(0x380,MAX((u64)n*lhz/1193182,1)); return; } outb(0x43,0x34); outb(0x40,n); outb(0x40,n>>8); }
 void timer_arm(void){
   if(ncpu>1&&(cpu||!lhz)){ core_arm(); return; }
-  u64 m=next_tick; for(struct task*t=tasks;t;t=t->next) if(t->state==SLEEP&&t->wns&&t->wns<m) m=t->wns; if(in_poll&&in_poll<m) m=in_poll; if(m==next_tick&&!shot) return;
+  u64 m=next_tick; for(struct task*t=timed;t;t=t->tn) if(t->state==SLEEP&&t->wns&&t->wns<m) m=t->wns; if(in_poll&&in_poll<m) m=in_poll; if(net_next&&net_next<m&&(net_cpu==cpu||ncpu<2)) m=net_next; if(m==next_tick&&!shot) return;
   u64 n=now_ns(); if(shot&&armed>n&&armed<=m+20000) return;            // It comes early enough already. Setting it again is slow inside a virtual machine
   armed=m; u64 d=m>n?MIN(m-n,1000000000/HZ):0; pit(MAX(d,20000)*1193182/1000000000+1); shot=1; }
 // 1=a 10ms tick 0=an interrupt for a short wait
@@ -85,19 +85,19 @@ static int timer(struct regs*r){
   prof_hit(r);
 #endif
   u64 n=now_ns(); armed=0; int full=!shot||n+50000>=next_tick; if(full){ next_tick=n+1000000000/HZ; if(shot) pit(1193182/HZ),shot=0; }
-  for(struct task*t=tasks;t;t=t->next) if(t->state==SLEEP&&t->wns&&n>=t->wns){ t->timedout=1; t->state=RUN; t->hot=1; resched=1; smp_kick(t); }
-  if(!full){ if(in_poll&&n>=in_poll) in_tick(0); timer_arm(); return 0; }
+  for(struct task*t=timed;t;t=t->tn) if(t->state==SLEEP&&t->wns&&n>=t->wns){ t->timedout=1; set_run(t); t->hot=1; resched=1; smp_kick(t); }
+  if(!full){ if(in_poll&&n>=in_poll) in_tick(0); if(net_next&&n>=net_next) net_poll(); timer_arm(); return 0; }
   // A busy PC does not give a virtual machine all of its interrupts. What the clock of the CPU says was missed is added here, or everything that counts ticks (saving, repeating keys) would be late
   static u64 last,part; ticks_was=ticks; ticks++; if(cal&&last&&n>last){ part+=n-last; u64 k=part/(1000000000/HZ); part%=1000000000/HZ; owed+=(i64)k-1; if(owed>100) owed=100; if(owed<-2) owed=-2; if(owed>0) ticks+=owed,owed=0; } last=n;
   rand_mix(ticks); clock_check(); con_tick(); if(EVERY(50)) usb_tick(); usb_poll(); if(!current) return 1; net_tick(); nl_tick(); if(r->cs&3) current->utime++,cpus[0].ut++;
   for(struct task*t=tasks;t;t=t->next){
     if(t->alarm&&ticks>=t->alarm){ t->alarm=0; send_sig(t,SIGALRM); }
-    if(t->state==SLEEP&&t->wake&&ticks>=t->wake){ t->timedout=1; t->state=RUN; t->hot=1; smp_kick(t); }
+    if(t->state==SLEEP&&t->wake&&ticks>=t->wake){ t->timedout=1; set_run(t); t->hot=1; smp_kick(t); }
   }
   smp_balance(); timer_arm(); return 1;
 }
 static void trap_(struct regs*r);
-void trap(struct regs*r){ if(smp_on&&smp_irq(r->vec)) return; int m=klock(); trap_(r); if(m) kunlock(); }
+void trap(struct regs*r){ if(smp_probe&&r->vec==IPI_TICK){ smp_probe++; lw(0xb0,0); return; } if(smp_on&&smp_irq(r->vec)) return; int m=klock(); trap_(r); if(m) kunlock(); }
 static void trap_(struct regs*r){
   int u=r->cs&3;
   if(r->vec>=32){

@@ -76,15 +76,15 @@ static i64 nsleep(u64 ts,u64 rem,int abs,int clk){
 struct pf_ { int fd; i16 ev,re; };
 static i64 poll__(struct pf_*p,u64 u,u64 n,i64 ns){
   if(copy_from_user(p,u,n*8)) return -EFAULT; u64 dl=ns>0?now_ns()+ns:0;
-  for(;;){ int c=0; poll_next=0; for(u64 i=0;i<n;i++){ p[i].re=0; if(p[i].fd<0) continue; struct file*f=getf(p[i].fd); p[i].re=f?file_poll(f)&(p[i].ev|0x18):0x20; if(p[i].re) c++; }
-    if(c||ns==0||(dl&&now_ns()>=dl)) return copy_to_user(u,p,n*8)?-EFAULT:c; if(sleep_ns(&poll_chan,poll_next&&(!dl||poll_next<dl)?poll_next:dl)==-EINTR) return -EINTR; }
+  for(;;){ int c=0; poll_next=poll_keys=0; for(u64 i=0;i<n;i++){ p[i].re=0; if(p[i].fd<0) continue; struct file*f=getf(p[i].fd); p[i].re=f?file_poll(f)&(p[i].ev|0x18):0x20; if(p[i].re) c++; }
+    if(c||ns==0||(dl&&now_ns()>=dl)) return copy_to_user(u,p,n*8)?-EFAULT:c; if(poll_sleep(poll_next&&(!dl||poll_next<dl)?poll_next:dl)==-EINTR) return -EINTR; }
 }
 static i64 poll_(u64 u,u64 n,i64 ns){
   struct pf_ s_[64],*p=s_; if(n>NFD) return -EINVAL; if(n>64&&!(p=kmalloc(n*8))) return -ENOMEM; i64 e=poll__(p,u,n,ns); if(p!=s_) kfree(p); return e; }
 static i64 select_(int n,u64 r,u64 w,u64 x,i64 ns){
   u64 s[3][16]={{0}},o[3][16],ua[3]={r,w,x}; if(n<0||n>1024) n=1024; int by=(n+63)/64*8; for(int k=0;k<3;k++) if(ua[k]&&copy_from_user(s[k],ua[k],by)) return -EFAULT; u64 dl=ns>0?now_ns()+ns:0;
-  for(;;){ int c=0; poll_next=0; memset(o,0,sizeof o); for(int i=0;i<n;i++) for(int k=0;k<2;k++) if(s[k][i/64]>>(i%64)&1){ struct file*f=getf(i); if(!f) return -EBADF; if(file_poll(f)&(k?12:17)){ o[k][i/64]|=1ULL<<(i%64); c++; } }
-    if(c||ns==0||(dl&&now_ns()>=dl)){ for(int k=0;k<3;k++) if(ua[k]&&copy_to_user(ua[k],o[k],by)) return -EFAULT; return c; } if(sleep_ns(&poll_chan,poll_next&&(!dl||poll_next<dl)?poll_next:dl)==-EINTR) return -EINTR; }
+  for(;;){ int c=0; poll_next=poll_keys=0; memset(o,0,sizeof o); for(int i=0;i<n;i++) for(int k=0;k<2;k++) if(s[k][i/64]>>(i%64)&1){ struct file*f=getf(i); if(!f) return -EBADF; if(file_poll(f)&(k?12:17)){ o[k][i/64]|=1ULL<<(i%64); c++; } }
+    if(c||ns==0||(dl&&now_ns()>=dl)){ for(int k=0;k<3;k++) if(ua[k]&&copy_to_user(ua[k],o[k],by)) return -EFAULT; return c; } if(poll_sleep(poll_next&&(!dl||poll_next<dl)?poll_next:dl)==-EINTR) return -EINTR; }
 }
 static i64 tsns(u64 u,i64 unit){ if(!u) return -1; i64 t[2]; if(copy_from_user(t,u,16)) return 0; return t[0]*1000000000+t[1]*unit; }
 static void tmpmask(u64 m){ u64 v; if(m&&!copy_from_user(&v,m,8)){ current->saved_mask=current->blocked; current->has_saved=1; current->blocked=v&~(SIGBIT(SIGKILL)|SIGBIT(SIGSTOP)); } }
@@ -187,7 +187,7 @@ i64 syscall(struct regs*r){
   case 271: tmpmask(A3); return poll_(A0,A1,tsns(A2,1));
   case 24: sched_fair(); return 0; case 25: return mremap_(A0,A1,A2,A3,A4); case 26: return fs_sync();
   case 29: return shm_get(A0,A1,A2); case 30: return shm_at(A0,A1,A2); case 31: return shm_ctl(A0,A1,A2); case 67: return shm_dt(A0);
-  case 28: if((A2==4)&&!(A0&4095)){ for(u64 a=A0;a<A0+PGUP(A1);){ struct vma*v=mm_find(current->mm,a); if(!v) return -ENOMEM; u64 e=MIN(v->end,A0+PGUP(A1)); if(!v->ino){ int p=v->prot,fl=v->flags; mm_unmap(current->mm,a,e); mm_map(current->mm,a,e-a,p,fl|MAP_FIXED,NULL,0,0); } a=e; } } return 0;
+  case 28: if((A2==4)&&!(A0&4095)){ for(u64 a=A0;a<A0+PGUP(A1);){ struct vma*v=mm_find(current->mm,a); if(!v) return -ENOMEM; u64 e=MIN(v->end,A0+PGUP(A1)); if(!v->ino) mm_zap(current->mm,a,e); a=e; } } return 0;
   case 32: { FD(A0); return dupfd(f,0,0); } case 33: { FD(A0); return (u32)A0==(u32)A1?(i64)(u32)A1:dup3(A0,A1,0); } case 292: return dup3(A0,A1,A2);
   case 34: for(;;) if(sleep_on(&A0,0)==-EINTR) return -EINTR;
   case 35: return nsleep(A0,A1,0,1); case 230: return nsleep(A2,A3,A1&1,A0);
@@ -240,7 +240,7 @@ i64 syscall(struct regs*r){
   case 170: { char n[65]={0}; if(current->euid) return -EPERM; if(A1>64||copy_from_user(n,A0,A1)) return -EINVAL; strcpy(host,n); return 0; }
   case 171: case 165: case 166: case 161: return -EPERM;
   case 201: { u64 t=wall_ns()/1000000000; if(A0) copy_to_user(A0,&t,8); return t; }
-  case 202: return do_futex(A0,A1,A2,A3,A5); case 309: { u32 z=0,c=cpu; if(A0&&copy_to_user(A0,&c,4)) return -EFAULT; return A1&&copy_to_user(A1,&z,4)?-EFAULT:0; } case 204: { u64 m=(1ULL<<ncpu)-1; return A1<8?-EINVAL:copy_to_user(A2,&m,8)?-EFAULT:8; }
+  case 202: return do_futex(A0,A1,A2,A3,A5); case 309: { u32 z=0,c=cpu; if(A0&&copy_to_user(A0,&c,4)) return -EFAULT; return A1&&copy_to_user(A1,&z,4)?-EFAULT:0; } case 204: { u64 m=(1ULL<<nrun)-1; return A1<8?-EINVAL:copy_to_user(A2,&m,8)?-EFAULT:8; }
   case 218: current->clear_tid=A0; return current->pid; case 273: return 0; case 141: case 140: return r->rax==140?20:0;
   case 227: { if(A0) return -EINVAL; if(current->euid) return -EPERM; u64 t[2]; if(copy_from_user(t,A1,16)) return -EFAULT; wall_adj+=t[0]*1000000000+t[1]-wall_ns(); return 0; } case 228: return cgettime(A0,A1); case 229: { u64 t[2]={0,1}; return A1?copy_to_user(A1,t,16):0; }
   case 257: return openat(A0,A1,A2,A3); case 262: return statat(A0,A1,A2,A3); case 280: return utimens(A0,A1,A2,A3); case 332: return statx_(A0,A1,A2,A4);

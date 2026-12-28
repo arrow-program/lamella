@@ -16,12 +16,15 @@ static int ah_start(volatile u32*p,u64 m){
   ah_stop(p); p[CLB]=m; p[CLBU]=m>>32; p[FB]=m+1024; p[FBU]=0; p[SERR]=~0u; p[IE]=0; p[IS]=~0u; p[CMD]|=16; if(!UNTIL(!(p[TFD]&0x88),5000)) return -EIO; p[CMD]|=1; return 0; }
 static void ah_fix(struct sd*s){   // After an error: start over, and reset the link if the disk still does not answer
   volatile u32*p=s->r; ah_stop(p); if(p[TFD]&0x88){ p[SCTL]=(p[SCTL]&~15u)|1; UNTIL(0,2); p[SCTL]&=~15u; UNTIL((p[SSTS]&15)==3,1000); } ah_start(p,V2P(s->m)); }
-static int ah_cmd(struct sd*s,int cmd,u64 lba,u32 n,u64 pa,u32 bytes,int wr){
+static int ah_go(struct sd*s,int cmd,u64 lba,u32 n,u64 pa,u32 bytes,int wr){
   volatile u32*p=s->r; u32*h=(u32*)s->m,*t=(u32*)(s->m+2048); u8*f=(u8*)t; memset(f,0,144);
   h[0]=5|(wr?64:0)|(bytes?1<<16:0); h[1]=0; h[2]=V2P(t); h[3]=0; f[0]=0x27; f[1]=0x80; f[2]=cmd; f[4]=lba; f[5]=lba>>8; f[6]=lba>>16; f[7]=0x40; f[8]=lba>>24; f[9]=lba>>32; f[10]=lba>>40; f[12]=n; f[13]=n>>8;
-  if(bytes){ t[32]=pa; t[33]=pa>>32; t[35]=bytes-1; } if(!UNTIL(!(p[TFD]&0x88),5000)) goto bad; p[IS]=~0u; FENCE(); p[CI]=1;
-  if(UNTIL(!(p[CI]&1)||(p[IS]&0x78000000),30000)&&!(p[IS]&0x78000000)&&!(p[TFD]&1)) return 0;
-bad: ah_fix(s); return -EIO; }
+  if(bytes){ t[32]=pa; t[33]=pa>>32; t[35]=bytes-1; } if(!UNTIL(!(p[TFD]&0x88),5000)){ ah_fix(s); return -EIO; } p[IS]=~0u; FENCE(); p[CI]=1; return 0; }
+static int ah_done(struct sd*s){ volatile u32*p=s->r; return !(p[CI]&1)||(p[IS]&0x78000000); }
+static int ah_end(struct sd*s){ volatile u32*p=s->r;
+  if(UNTIL(ah_done(s),30000)&&!(p[IS]&0x78000000)&&!(p[TFD]&1)) return 0;
+  ah_fix(s); return -EIO; }
+static int ah_cmd(struct sd*s,int cmd,u64 lba,u32 n,u64 pa,u32 bytes,int wr){ int e=ah_go(s,cmd,lba,n,pa,bytes,wr); return e?e:ah_end(s); }
 static void ahci(u32 d,int k){
   u64 a=pci_bar(d,5); volatile u32*h; pci_w(d,4,(pci_r(d,4)&0xffff)|0x406); if(!a||!(h=pci_map(a,4352))) return; h[1]|=1u<<31;
   if(h[9]&1){ h[10]|=2; UNTIL(!(h[10]&1),2000); }                          // Take over from the BIOS
@@ -35,9 +38,12 @@ static void ahci(u32 d,int k){
 
 // ---- NVMe ----
 struct nv { volatile u32*r; u32 step,ms; int max,wc; u16 q; struct { volatile u32*sq,*cq; u16 tail,head; int phase; } Q[2]; u64*list; };   // step: distance of the doorbells  max: sectors in one request  Q: 0 admin, 1 reading and writing
-static int nv_cmd(struct nv*c,int q,const u32*x,u32 ms){
-  volatile u32*s=c->Q[q].sq+c->Q[q].tail*16; for(int i=0;i<16;i++) s[i]=x[i]; c->Q[q].tail=(c->Q[q].tail+1)%c->q; FENCE(); c->r[1024+2*q*c->step]=c->Q[q].tail;
-  volatile u32*e=c->Q[q].cq+c->Q[q].head*4; if(!UNTIL((int)(e[3]>>16&1)==c->Q[q].phase||c->r[7]&2,ms)||(int)(e[3]>>16&1)!=c->Q[q].phase) return -EIO; int st=e[3]>>17&0x7ff; c->Q[q].head=(c->Q[q].head+1)%c->q; if(!c->Q[q].head) c->Q[q].phase^=1; c->r[1024+(2*q+1)*c->step]=c->Q[q].head; return st?-EIO:0; }
+static void nv_go(struct nv*c,int q,const u32*x){
+  volatile u32*s=c->Q[q].sq+c->Q[q].tail*16; for(int i=0;i<16;i++) s[i]=x[i]; c->Q[q].tail=(c->Q[q].tail+1)%c->q; FENCE(); c->r[1024+2*q*c->step]=c->Q[q].tail; }
+static int nv_done(struct nv*c,int q){ volatile u32*e=c->Q[q].cq+c->Q[q].head*4; return (int)(e[3]>>16&1)==c->Q[q].phase||c->r[7]&2; }
+static int nv_end(struct nv*c,int q,u32 ms){
+  volatile u32*e=c->Q[q].cq+c->Q[q].head*4; if(!UNTIL(nv_done(c,q),ms)||(int)(e[3]>>16&1)!=c->Q[q].phase) return -EIO; int st=e[3]>>17&0x7ff; c->Q[q].head=(c->Q[q].head+1)%c->q; if(!c->Q[q].head) c->Q[q].phase^=1; c->r[1024+(2*q+1)*c->step]=c->Q[q].head; return st?-EIO:0; }
+static int nv_cmd(struct nv*c,int q,const u32*x,u32 ms){ nv_go(c,q,x); return nv_end(c,q,ms); }
 static int nv_on(struct nv*c){   // Turn it off and on again: also after an error, when it is not known what it is doing
   volatile u32*r=c->r; r[5]&=~1u; if(!UNTIL(!(r[7]&1),c->ms)) return -EIO; for(int q=0;q<2;q++){ c->Q[q].tail=c->Q[q].head=0; c->Q[q].phase=1; memset((void*)c->Q[q].cq,0,4096); }
   r[9]=(c->q-1)<<16|(c->q-1); u64 a=V2P(c->Q[0].sq),b=V2P(c->Q[0].cq); r[10]=a; r[11]=a>>32; r[12]=b; r[13]=b>>32; r[3]=~0u; r[5]=0x460001; if(!UNTIL(r[7]&3,c->ms)||(r[7]&2)) return -EIO;
@@ -54,8 +60,10 @@ static int nv_rw(struct sd*s,u32 lba,u64 pa,u32 n,int wr){
   struct nv*c=s->c; u32 x[16]={wr?1:2}; x[1]=s->n; x[6]=pa; x[7]=pa>>32; u64 end=pa+n*512ULL,p=PGDN(pa)+PGSZ; if(end>p){ if(end-p<=PGSZ) x[8]=p,x[9]=p>>32; else { int i=0; for(;p<end;p+=PGSZ) c->list[i++]=p; x[8]=V2P(c->list); } } x[10]=lba; x[12]=n-1; return nv_cmd(c,1,x,30000); }
 
 // ---- Both ----
-static int flush1(struct sd*s){ if(!s->nvme) return ah_cmd(s,0xea,0,0,0,0,0); if(!s->c->wc) return 0; u32 x[16]={0}; x[1]=s->n; return nv_cmd(s->c,1,x,30000); }
-int sd_flush(int u){ return u<sd_n?flush1(&sd[u]):-ENXIO; }
+int sd_flush_go(int u){ if(u>=sd_n) return -ENXIO; struct sd*s=&sd[u]; if(!s->nvme) return ah_go(s,0xea,0,0,0,0,0); if(s->c->wc){ u32 x[16]={0}; x[1]=s->n; nv_go(s->c,1,x); } return 0; }
+int sd_flush_done(int u){ struct sd*s=&sd[u]; return !s->nvme?ah_done(s):!s->c->wc||nv_done(s->c,1); }
+int sd_flush_end(int u){ struct sd*s=&sd[u]; return !s->nvme?ah_end(s):s->c->wc?nv_end(s->c,1,30000):0; }
+static int flush1(struct sd*s){ int u=s-sd,e=sd_flush_go(u); return e?e:sd_flush_end(u); }
 int sd_rw(int u,u32 lba,void*buf,u32 n,int wr){
   if(u>=sd_n) return -ENXIO; struct sd*s=&sd[u]; u8*b=buf; static u8*bounce; if(lba>=s->secs||n>s->secs-lba) return -EIO; if(!bounce&&!(bounce=kmalloc(4096))) return -ENOMEM;
   while(n){ int odd=((u64)b&3)||(u64)b<PHYS||(u64)b>=KBASE; u32 k=MIN(n,odd?8:s->nvme?(u32)s->c->max:128); u8*t=odd?bounce:b; if(odd&&wr) memcpy(t,b,k*512); int e=-EIO; for(int i=0;i<2&&e;i++){ e=s->nvme?nv_rw(s,lba,V2P(t),k,wr):ah_cmd(s,wr?0x35:0x25,lba,k,V2P(t),k*512,wr); if(e&&s->nvme) nv_on(s->c); } if(e) return e; if(odd&&!wr) memcpy(b,t,k*512); lba+=k; b+=k*512; n-=k; }
@@ -64,4 +72,4 @@ const char*sd_kind(int u){ return u<sd_n&&sd[u].nvme?"NVMe":"SATA"; }
 u32 sd_size(int u){ return u<sd_n?sd[u].secs:0; }
 void sd_name(int u,char*w,int wn,char*m,int mn){ if(u>=sd_n) return; ksnprintf(w,wn,"%s",sd[u].where); ksnprintf(m,mn,"%s",sd[u].model); }
 void sd_scan(void){ if(found) return; found=1; for(int i=0;i<ahci_n;i++) ahci(ahci_pcis[i],i); for(int i=0;i<nvme_n;i++) nvme(nvme_pcis[i],i); }
-void sd_stop(void){ for(int i=0;i<sd_n;i++){ struct sd*s=&sd[i]; flush1(s); if(s->nvme&&s->n==1){ s->r[5]=(s->r[5]&~0xc000u)|0x4000; UNTIL((s->r[7]>>2&3)==2,2000); } } }   // Before the power goes off: tell NVMe disks to finish
+void sd_stop(void){ disk_flush_end(); for(int i=0;i<sd_n;i++){ struct sd*s=&sd[i]; flush1(s); if(s->nvme&&s->n==1){ s->r[5]=(s->r[5]&~0xc000u)|0x4000; UNTIL((s->r[7]>>2&3)==2,2000); } } }   // Before the power goes off: tell NVMe disks to finish

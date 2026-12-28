@@ -114,8 +114,10 @@ void ptmx_close(struct tty*t){   // The window was closed: tell the programs ins
 i64 ptmx_read(struct tty*t,u64 u,u64 n,int nb){
   while(t->or==t->ow){ if(t->opened&&!t->slaves) return -EIO; if(nb) return -EAGAIN; if(sleep_on(&t->out,0)==-EINTR) return -ERESTART; }
   u64 k=0; while(k<n&&t->or!=t->ow){ u32 o=t->or%OUTSZ; u64 m=MIN(MIN(n-k,t->ow-t->or),OUTSZ-o); if(copy_to_user(u+k,t->out+o,m)) return -EFAULT; t->or+=m; k+=m; } wakeup(&t->ow); poll_wake(); return k; }
-i64 ptmx_write(struct tty*t,u64 u,u64 n){ for(u64 k=0;k<n;k++){ u8 c; if(copy_from_user(&c,u+k,1)) return k?(i64)k:-EFAULT; tinput(t,c); } return n; }
-int ptmx_poll(struct tty*t){ return 4|(t->or!=t->ow?1:0)|(t->opened&&!t->slaves?16:0); }
+// While the program does not read, what does not fit has to wait, or the middle of a long pasted text would be lost. Ctrl+C and the like always get through
+static int troom(struct tty*t){ return t->rw-t->rr+((t->tio.l&ICANON)?t->ln+2:1)<=4096||!tready(t); }
+i64 ptmx_write(struct tty*t,u64 u,u64 n,int nb){ for(u64 k=0;k<n;k++){ u8 c; if(copy_from_user(&c,u+k,1)) return k?(i64)k:-EFAULT; while(!troom(t)&&!((t->tio.l&ISIG)&&(c==3||c==26||c==28))){ if(k) return k; if(nb) return -EAGAIN; if(sleep_on(&t->rr,ticks+2)==-EINTR) return -ERESTART; } tinput(t,c); } return n; }
+int ptmx_poll(struct tty*t){ if(!troom(t)&&(!poll_next||poll_next>now_ns()+20000000)) poll_next=now_ns()+20000000; return (troom(t)?4:0)|(t->or!=t->ow?1:0)|(t->opened&&!t->slaves?16:0); }
 
 // ---- Keyboard (scan code set 1, JIS / US layout) ----
 int keymap_jp=1;

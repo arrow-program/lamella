@@ -1,7 +1,7 @@
 // x11: lets Linux programs with windows (made for X11) run on the desktop of Lamella. It speaks as much of the X11 protocol as they need and gives every top window a window of the desktop.
 // All programs share this one process. The contents of a top window live in one shared picture (like those of our own apps), and windows inside it draw into the same picture.
 #include "gui.h"
-enum { MAXC=64, MAXR=512, ROOT=0x20, CMAP=0x21, VIS=0x22, OUTMAX=64<<20 };
+enum { MAXC=64, MAXR=512, ROOT=0x20, CMAP=0x21, VIS=0x22, CLIPW=0x23, OUTMAX=64<<20 };
 enum { T_WIN=1, T_PIX, T_GC, T_FONT, T_CUR, T_CM, T_SHM };
 struct shm { u8*p; u64 n; };                                                        // Memory shared with a program (MIT-SHM)
 struct sel { struct sel*next; int c; u32 mask; };
@@ -167,6 +167,23 @@ static u32 keysym(int kc,int shift){
   static const u16 sp[][2]={{1,0xff1b},{14,0xff08},{15,0xff09},{28,0xff0d},{29,0xffe3},{42,0xffe1},{54,0xffe2},{56,0xffe9},{58,0xffe5},{59,0xffbe},{60,0xffbf},{61,0xffc0},{62,0xffc1},{63,0xffc2},{64,0xffc3},{65,0xffc4},{66,0xffc5},{67,0xffc6},{68,0xffc7},{87,0xffc8},{88,0xffc9},{96,0xff8d},{97,0xffe4},{98,0xffaf},{100,0xffea},{102,0xff50},{103,0xff52},{104,0xff55},{105,0xff51},{106,0xff53},{107,0xff57},{108,0xff54},{109,0xff56},{110,0xff63},{111,0xffff},{125,0xffeb},{126,0xffec},{71,0xff50},{72,0xff52},{73,0xff55},{75,0xff51},{77,0xff53},{79,0xff57},{80,0xff54},{81,0xff56},{82,0xff63},{83,0xffff}};
   static int jp=-1; if(jp<0){ char b[8]={0}; i64 f=open("/dev/keymap",0,0); jp=1; if(f>=0){ read(f,b,7); close(f); jp=b[0]!='u'; } } int e=kc-8; if(e==15&&shift) return 0xfe20; for(int i=0;i<(int)(sizeof sp/sizeof*sp);i++) if(sp[i][0]==e) return sp[i][1]; if(e==89) return shift?'_':'\\'; if(e==124) return shift?'|':'\\'; if(e==86) return shift?'_':'\\'; if(e<1||e>=58) return 0; return (u8)(jp?shift?jp1:jp0:shift?us1:us0)[e]; }
 
+// ---- The clipboard ----
+// While no program owns CLIPBOARD, x11 answers for the clipboard of Lamella (/dev/clip). When a program takes it, x11 asks for the text at once and passes it on.
+static struct win cw; static int cf=-1; static u8*inc; static u32 incn;   // cw: a window that nobody sees, which asks and answers  inc: a long text that comes in pieces
+#define CLIP A("CLIPBOARD")
+static int clipsel(void){ for(int i=0;i<nsel;i++) if(S_[i].atom==CLIP) return i; return -1; }
+static int cliphas(void){ int v[2]={0,0}; if(cf<0) return 0; ioctl(cf,0x4c20,v); return v[1]; }
+static void clipstart(void){ cw.id=CLIPW; cw.c=-1; cw.up=&root; cw.w=cw.h=1; put(CLIPW,T_WIN,-1,&cw); cf=open("/dev/clip",O_RDWR|O_CLOEXEC,0); cliphas(); }
+static void clipask(int ci,u32 owner){ if(cf<0) return; u8 e[32]={30}; *(u32*)(e+4)=now_; *(u32*)(e+8)=owner; *(u32*)(e+12)=CLIPW; *(u32*)(e+16)=CLIP; *(u32*)(e+20)=A("UTF8_STRING"); *(u32*)(e+24)=A("LAMELLA_CLIP"); event(ci,e); }
+static void clipin(const u8*b,u32 n){ if(n&&n<=1<<20) write(cf,b,n); }
+static void clipgot(int more){   // The answer is in the property. INCR: it comes in pieces, the next one after each is deleted, and an empty one ends it
+  u32 a=A("LAMELLA_CLIP"); struct prop*p=prop(&cw,a); if(!p) return; if(p->type==A("INCR")){ free(inc); inc=malloc(1); incn=0; delprop(&cw,a); return; }
+  if(inc){ if(!more) return; u32 n=p->n; if(n&&incn+n<=1<<20){ inc=realloc(inc,incn+n+1); memcpy(inc+incn,p->d,n); } incn+=n; delprop(&cw,a); if(n) return; clipin(inc,incn); free(inc); inc=NULL; return; } if(more) return; clipin(p->d,p->n); delprop(&cw,a); }
+static void clipnew(void){ cliphas(); int i=clipsel(); if(i<0||!S_[i].w) return; u8 r[32]={29}; r32(4)=now_; r32(8)=wid(S_[i].w); r32(12)=CLIP; event(S_[i].c,r); S_[i].w=NULL; }   // Somebody else copied: the program loses it
+static u32 clipgive(u32 to,u32 target,u32 pr){   // Puts what is wanted into a property of the window that asks. 0 = we do not have that
+  struct win*w=get(to,T_WIN); if(!w||!cliphas()) return 0; if(!pr) pr=target; u32 u8s=A("UTF8_STRING"),t[]={A("TARGETS"),u8s,A("text/plain;charset=utf-8"),A("text/plain"),31,A("TEXT")}; if(target==t[0]){ setprop(w,pr,4,32,0,(u8*)t,sizeof t); return pr; }
+  int k=1; while(k<6&&t[k]!=target) k++; if(k==6) return 0; int cap=65536,n=0; u8*b=malloc(cap); i64 r,f=open("/dev/clip",O_CLOEXEC,0); while((r=read(f,b+n,cap-n))>0){ n+=r; if(n==cap) b=realloc(b,cap*=2); } close(f); if(r<0){ free(b); return 0; } setprop(w,pr,k==5?u8s:target,8,0,b,n); free(b); return pr; }
+
 // ---- Requests ----
 static u32 named(const u8*s,int n){ static const struct { const char*n; u32 c; } t[]={{"white",0xffffff},{"black",0},{"red",0xff0000},{"green",0xff00},{"blue",0xff},{"gray",0xbebebe},{"grey",0xbebebe},{"yellow",0xffff00}}; for(int i=0;i<8;i++) if((int)strlen(t[i].n)==n){ int k=0; while(k<n&&(s[k]|32)==t[i].n[k]) k++; if(k==n) return t[i].c; } return 0x808080; }
 static void rgb16(u8*r,int o,u32 c){ r16(o)=(c>>16&255)*257; r16(o+2)=(c>>8&255)*257; r16(o+4)=(c&255)*257; }
@@ -191,21 +208,21 @@ static void request(int ci,u8*r,u32 len){
   case 1: { struct win*u=get(r32(8),T_WIN); if(!u){ err(c,3,r32(8),op); return; } w=mkwin(ci,r32(4),u); w->x=i16_(12); w->y=i16_(14); w->w=MAX(1,r16(16)); w->h=MAX(1,r16(18)); w->bw=u==&root?0:r16(20); w->ionly=r16(22)==2||(r16(22)==0&&u->ionly); attrs(ci,w,r32(28),r+32); u32 p=wid(u),id=w->id; u8 r[32]={16}; r32(4)=p; r32(8)=id; r16(12)=w->x; r16(14)=w->y; r16(16)=w->w; r16(18)=w->h; r16(20)=w->bw; r[22]=w->over; deliver(u,1<<19,r); break; }
   case 2: attrs(ci,w,r32(8),r+12); break;
   case 3: { u8*r=rep(c,12); r32(8)=VIS; r16(12)=w->ionly?2:1; r32(16)=~0u; r[25]=1; r[26]=w->map?viewable(w)?2:1:0; r[27]=w->over; r32(28)=CMAP; r32(32)=masksof(w); for(struct sel*s=w->sel;s;s=s->next) if(s->c==ci) r32(36)=s->mask; r16(40)=w->noprop; break; }
-  case 4: if(w!=&root) destroy(w); break; case 5: while(w->kid) destroy(w->kid); break; case 6: break;
-  case 7: { struct win*u=get(r32(8),T_WIN); if(!u||w==&root) break; int m=w->map; unmap(w); unlinkw(w); linkw(w,u); w->x=i16_(12); w->y=i16_(14); u32 a=wid(w),b=wid(u); u8 r[32]={21}; r32(8)=a; r32(12)=b; r16(16)=w->x; r16(18)=w->y; r[20]=w->over; r32(4)=a; deliver(w,1<<17,r); r32(4)=b; deliver(u,1<<19,r); if(m) show(w); break; }
-  case 8: if(w!=&root) show(w); break; case 9: for(struct win*k=w->kid;k;k=k->next) show(k); break; case 10: if(w!=&root) unmap(w); break; case 11: for(struct win*k=w->kid;k;k=k->next) unmap(k); break;
-  case 12: if(w!=&root) configure(w,r16(8),r+12); break; case 13: break;
+  case 4: if(w!=&root&&w!=&cw) destroy(w); break; case 5: while(w->kid) destroy(w->kid); break; case 6: break;
+  case 7: { struct win*u=get(r32(8),T_WIN); if(!u||w==&root||w==&cw||u==&cw) break; int m=w->map; unmap(w); unlinkw(w); linkw(w,u); w->x=i16_(12); w->y=i16_(14); u32 a=wid(w),b=wid(u); u8 r[32]={21}; r32(8)=a; r32(12)=b; r16(16)=w->x; r16(18)=w->y; r[20]=w->over; r32(4)=a; deliver(w,1<<17,r); r32(4)=b; deliver(u,1<<19,r); if(m) show(w); break; }
+  case 8: if(w!=&root&&w!=&cw) show(w); break; case 9: for(struct win*k=w->kid;k;k=k->next) show(k); break; case 10: if(w!=&root&&w!=&cw) unmap(w); break; case 11: for(struct win*k=w->kid;k;k=k->next) unmap(k); break;
+  case 12: if(w!=&root&&w!=&cw) configure(w,r16(8),r+12); break; case 13: break;
   case 14: { u32 id=r32(4); w=get(id,T_WIN); struct pix*p=w?NULL:get(id,T_PIX); if(!w&&!p){ err(c,9,id,op); return; } u8*r=rep(c,0); r[1]=w?24:p->depth; r32(8)=ROOT; r16(12)=w?w->x:0; r16(14)=w?w->y:0; r16(16)=w?w->w:p->w; r16(18)=w?w->h:p->h; r16(20)=w?w->bw:0; break; }
   case 15: { int n=0; for(struct win*k=w->kid;k;k=k->next) n++; u8*r=rep(c,n*4); r32(8)=ROOT; r32(12)=wid(w->up); r16(16)=n; n=0; for(struct win*k=w->kid;k;k=k->next) r32(32+4*n++)=wid(k); break; }
   case 16: { u32 a=atom((char*)r+8,r16(4),r[1]); u8*r=rep(c,0); r32(8)=a; break; }
   case 17: { u32 a=r32(4); if(!a||a>(u32)nat){ err(c,5,a,op); return; } int n=strlen(AT[a-1]); u8*r=rep(c,n); r16(8)=n; memcpy(r+32,AT[a-1],n); break; }
-  case 18: { int f=r[16]; u32 n=r32(20)*(f/8); if(n>len-24) break; setprop(w,r32(8),r32(12),f,r[1],r+24,n); if(w->t&&(r32(8)==39||r32(8)==A("_NET_WM_NAME"))) title(w); break; } case 19: delprop(w,r32(8)); break;
+  case 18: { int f=r[16]; u32 n=r32(20)*(f/8); if(n>len-24) break; setprop(w,r32(8),r32(12),f,r[1],r+24,n); if(w->t&&(r32(8)==39||r32(8)==A("_NET_WM_NAME"))) title(w); if(w==&cw&&inc) clipgot(1); break; } case 19: delprop(w,r32(8)); break;
   case 20: { struct prop*p=prop(w,r32(8)); u32 ty=r32(12),at=r32(16)*4,n=r32(20),del=r[1]; if(!p){ rep(c,0); break; } if(ty&&ty!=p->type){ u8*r=rep(c,0); r[1]=p->fmt; r32(8)=p->type; r32(12)=p->n; break; } if(at>p->n){ err(c,2,at,op); return; } n=n>p->n/4?p->n-at:MIN(n*4,p->n-at); u8*r=rep(c,n); r[1]=p->fmt; r32(8)=p->type; r32(12)=p->n-at-n; r32(16)=n/(p->fmt/8); memcpy(r+32,p->d+at,n); if(del&&at+n==p->n) delprop(w,p->atom); break; }
   case 21: { int n=0; for(struct prop*p=w->prop;p;p=p->next) n++; u8*r=rep(c,n*4); r16(8)=n; n=0; for(struct prop*p=w->prop;p;p=p->next) r32(32+4*n++)=p->atom; break; }
-  case 22: { u32 a=r32(8); w=get(r32(4),T_WIN); int i=0; while(i<nsel&&S_[i].atom!=a) i++; if(i==32) break; if(i==nsel) nsel++,S_[i].w=NULL,S_[i].atom=a; if(S_[i].w&&(S_[i].w!=w||S_[i].c!=ci)){ u8 r[32]={29}; r32(4)=now_; r32(8)=wid(S_[i].w); r32(12)=a; event(S_[i].c,r); } S_[i].w=w; S_[i].c=ci; S_[i].time=now_; break; }
-  case 23: { u32 a=r32(4),o=0; for(int i=0;i<nsel;i++) if(S_[i].atom==a) o=wid(S_[i].w); u8*r=rep(c,0); r32(8)=o; break; }
-  case 24: { u32 a=r32(8); int i=0; while(i<nsel&&S_[i].atom!=a) i++; u8 e[32]={0}; if(i<nsel&&S_[i].w){ e[0]=30; *(u32*)(e+4)=now_; *(u32*)(e+8)=wid(S_[i].w); *(u32*)(e+12)=r32(4); *(u32*)(e+16)=a; *(u32*)(e+20)=r32(12); *(u32*)(e+24)=r32(16); event(S_[i].c,e); } else { e[0]=31; *(u32*)(e+4)=now_; *(u32*)(e+8)=r32(4); *(u32*)(e+12)=a; *(u32*)(e+16)=r32(12); event(ci,e); } break; }
-  case 25: { u32 d=r32(4),m=r32(8); w=d==0?pwin:d==1?focus:get(d,T_WIN); if(!w) break; u8 e[32]; memcpy(e,r+12,32); e[0]|=0x80; if(!m){ if(w!=&root) event(w->c,e); break; } for(;w;w=w->up) if(deliver(w,m,e)||!r[1]) break; break; }
+  case 22: { u32 a=r32(8); w=get(r32(4),T_WIN); int i=0; while(i<nsel&&S_[i].atom!=a) i++; if(i==32) break; if(i==nsel) nsel++,S_[i].w=NULL,S_[i].atom=a; if(S_[i].w&&(S_[i].w!=w||S_[i].c!=ci)){ u8 r[32]={29}; r32(4)=now_; r32(8)=wid(S_[i].w); r32(12)=a; event(S_[i].c,r); } S_[i].w=w; S_[i].c=ci; S_[i].time=now_; if(w&&a==CLIP) free(inc),inc=NULL,clipask(ci,wid(w)); break; }
+  case 23: { u32 a=r32(4),o=0; for(int i=0;i<nsel;i++) if(S_[i].atom==a) o=wid(S_[i].w); if(!o&&a==CLIP&&cliphas()) o=CLIPW; u8*r=rep(c,0); r32(8)=o; break; }
+  case 24: { u32 a=r32(8); int i=0; while(i<nsel&&S_[i].atom!=a) i++; u8 e[32]={0}; if(i<nsel&&S_[i].w){ e[0]=30; *(u32*)(e+4)=now_; *(u32*)(e+8)=wid(S_[i].w); *(u32*)(e+12)=r32(4); *(u32*)(e+16)=a; *(u32*)(e+20)=r32(12); *(u32*)(e+24)=r32(16); event(S_[i].c,e); } else { u32 got=a==CLIP?clipgive(r32(4),r32(12),r32(16)):0; e[0]=31; *(u32*)(e+20)=got; *(u32*)(e+4)=now_; *(u32*)(e+8)=r32(4); *(u32*)(e+12)=a; *(u32*)(e+16)=r32(12); event(ci,e); } break; }
+  case 25: { u32 d=r32(4),m=r32(8); w=d==0?pwin:d==1?focus:get(d,T_WIN); if(!w) break; u8 e[32]; memcpy(e,r+12,32); if(w==&cw){ if((e[0]&127)==31&&*(u32*)(e+20)) clipgot(0); break; } e[0]|=0x80; if(!m){ if(w!=&root) event(w->c,e); break; } for(;w;w=w->up) if(deliver(w,m,e)||!r[1]) break; break; }
   case 26: { w=get(r32(4),T_WIN); int st=0; if(!w||!viewable(w)) st=3; else if(G_.on&&!G_.imp&&G_.c!=ci) st=1; else { if(G_.on&&!G_.imp&&topw(G_.w)!=topw(w)) ungrab(); G_.on=1; G_.imp=0; G_.c=ci; G_.w=w; G_.own=r[1]; G_.mask=r16(8); grabbed(); } u8*r=rep(c,0); r[1]=st; break; } case 27: if(G_.on&&G_.c==ci) ungrab(); break;
   case 30: if(G_.on&&G_.c==ci) G_.mask=r16(12); break; case 31: kgrab=get(r32(4),T_WIN); rep(c,0); break; case 32: kgrab=NULL; break; case 28: case 29: case 33: case 34: case 35: case 36: case 37: break;
   case 38: { int x,y,a,b; struct win*k=get(r32(4),T_WIN); if(!k){ err(c,3,r32(4),op); return; } absroot(k,&x,&y); struct win*u=under(mx,my,&a,&b); while(u&&u->up!=k) u=u->up; u8*r=rep(c,0); r[1]=1; r32(8)=ROOT; r32(12)=wid(u); r16(16)=mx; r16(18)=my; r16(20)=mx-x; r16(22)=my-y; r16(24)=mods|btns; break; }
@@ -252,11 +269,11 @@ static void feed(int ci){
 static int bind_(const char*p,int abs){ struct { u16 fam; char p[108]; } a={1,{0}}; strcpy(a.p+abs,p); i64 f=SC(41,1,1|04000|O_CLOEXEC,0,0); if(f<0||SC(49,f,&a,2+abs+strlen(p)+!abs,0)<0||SC(50,f,16,0,0)<0){ close(f); return -1; } return f; }
 int main(int argc,char**argv){
   for(int i=1;i<argc;i++) if(!strcmp(argv[i],"--debug")) debug++; g_init(); sigset(13,(void*)1); sv=open(GDIR"/server",O_WR|04000|O_CLOEXEC,0); if(sv<0){ eprintf("x11: the desktop is not running (type: desktop)\n"); return 1; } mkdir("/tmp/.X11-unix",01777); unlink("/tmp/.X11-unix/X0"); int l[2]={bind_("/tmp/.X11-unix/X0",0),bind_("/tmp/.X11-unix/X0",1)}; if(l[0]<0){ eprintf("x11: cannot listen\n"); return 1; }
-  for(const char*s=pre;*s;){ const char*e=s; while(*e&&*e!=' ') e++; atom(s,e-s,0); s=*e?e+1:e; } root.id=ROOT; root.map=1; root.c=-1; mx=my=-1; for(int i=0;i<MAXC;i++) C[i].fd=-1;
+  for(const char*s=pre;*s;){ const char*e=s; while(*e&&*e!=' ') e++; atom(s,e-s,0); s=*e?e+1:e; } root.id=ROOT; root.map=1; root.c=-1; clipstart(); mx=my=-1; for(int i=0;i<MAXC;i++) C[i].fd=-1;
   for(;;){
-    static struct pollfd p[MAXC+300]; static struct top*tt[300]; int n=0; p[n++]=(struct pollfd){l[0],1,0}; p[n++]=(struct pollfd){l[1],1,0}; p[n++]=(struct pollfd){sv,0,0}; for(int i=0;i<MAXC;i++) p[n++]=(struct pollfd){C[i].fd,1|(C[i].on?4:0),0}; int nt=0; for(struct top*t=tops;t&&nt<290;t=t->next) if(t->open) tt[nt]=t,p[n++]=(struct pollfd){t->ef,1,0},nt++;
+    static struct pollfd p[MAXC+301]; static struct top*tt[300]; int n=0; p[n++]=(struct pollfd){l[0],1,0}; p[n++]=(struct pollfd){l[1],1,0}; p[n++]=(struct pollfd){sv,0,0}; for(int i=0;i<MAXC;i++) p[n++]=(struct pollfd){C[i].fd,1|(C[i].on?4:0),0}; int nt=0; for(struct top*t=tops;t&&nt<290;t=t->next) if(t->open) tt[nt]=t,p[n++]=(struct pollfd){t->ef,1,0},nt++; int cp=n; p[n++]=(struct pollfd){cf,1,0};
     i64 r=SC(7,p,n,-1,0); if((r<0&&r!=-4)||p[2].re) return 0;   // The desktop ended
-    now_=now_ms(); for(int k=0;k<2;k++) if(p[k].re&1){ i64 f=SC(288,l[k],0,0,04000|O_CLOEXEC); int i=0; while(i<MAXC&&C[i].fd>=0) i++; if(f>=0&&i==MAXC) close(f); else if(f>=0){ memset(&C[i],0,sizeof C[i]); C[i].fd=f; } }
+    now_=now_ms(); if(p[cp].re&1) clipnew(); for(int k=0;k<2;k++) if(p[k].re&1){ i64 f=SC(288,l[k],0,0,04000|O_CLOEXEC); int i=0; while(i<MAXC&&C[i].fd>=0) i++; if(f>=0&&i==MAXC) close(f); else if(f>=0){ memset(&C[i],0,sizeof C[i]); C[i].fd=f; } }
     for(int i=0;i<nt;i++) if(p[3+MAXC+i].re){ struct top*t=tops; while(t&&t!=tt[i]) t=t->next; if(!t||!t->open) continue; input(t); }
     for(int i=0;i<MAXC;i++) if(p[3+i].re&&C[i].fd>=0) feed(i); for(struct top*t=tops;t;t=t->next) if(t->dirty&&t->open){ struct req q={RQ_DAMAGE}; q.x=t->d.x; q.y=t->d.y; q.w=t->d.w; q.h=t->d.h; ask(t,q); t->dirty=0; }
     for(int i=0;i<MAXC;i++){ if(C[i].fd>=0&&C[i].on&&!C[i].dead) out(&C[i]); if(C[i].fd>=0&&C[i].dead) bye(i); } } }

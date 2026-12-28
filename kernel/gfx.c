@@ -110,6 +110,7 @@ static void vmm_init(void){
   vmm[6]=0x204; vmm[7]=0; if(vmm_req(42,8)) return; vmm[6]=4; vmm[7]=0; if(vmm_req(56,8)) return; vmm_mem=m; }   // Receive size changes / say that the resolution can be changed
 static u32 vev; static void vmm_events(void){ if(!vmm_mem||!vmm_mem[8]) return; vmm[6]=0; if(!vmm_req(41,4)) vev|=vmm[6]; }
 // Get the mouse position as absolute coordinates in the window (0..65535)
+int vbox_port(void){ return vmm_mem?vmm_port:0; }
 int vbox_mouse_on(int on){ if(!vmm_mem) return 0; vmm[6]=on?0x11:0; vmm[7]=vmm[8]=0; return !vmm_req(2,12); }
 int vbox_mouse(u32*x,u32*y,int force){ vmm_events(); if(!(vev&0x200)&&!force) return 0; vev&=~0x200u; vmm[6]=vmm[7]=vmm[8]=0; if(vmm_req(1,12)||!(vmm[6]&2)) return 0; *x=vmm[7]; *y=vmm[8]; return 1; }
 static int hw,hh; static int hint(u32 x,u32 y){ if(x<64||y<64||x>16384||y>16384) return 0; u64 lim=vmm_mem?vram:MAXW*MAXH*4; u32 mw=MAXW,mh=MAXH; if(!svga_init()) mw=MIN(mw,sr(4)),mh=MIN(mh,sr(5)); while(x>mw||y>mh||(u64)x*y*4>lim) x=x*15/16,y=y*15/16; hw=MAX(x,320)&~7u; hh=MAX(y,200); return 1; }   // Round to a size that can be shown, and remember it

@@ -21,7 +21,8 @@ void g_init(void); void g_fill(struct surf*,int x,int y,int w,int h,u32 col); vo
 void g_text(struct surf*,int x,int y,const char*s,int n,u32 fg); void g_title(struct surf*,int x,int y,const char*s,u32 fg); void g_mono(struct surf*,int x,int y,const char*s,int n,u32 fg); void g_char(struct surf*,int x,int y,int c,u32 fg,u32 bg); extern int g_mode; void g_extra(const char*ttf); int g_smooth(void); int g_textw(const char*s,int n); int g_fit(const char*s,int n,int px,int*w); int r_and(struct rect a,struct rect b,struct rect*o);
 // The side of the app
 extern struct surf G; extern int gw,gh;
-int gui_open(const char*title,int w,int h,int icon); int gui_card(int w,int h); void gui_hide(void); int gui_size(int w,int h); int gui_wait(struct uev*e,int fd,int ms); void gui_damage(int x,int y,int w,int h); void gui_title(const char*); void gui_send(struct req*); void gui_frame(void);
+int gui_open(const char*title,int w,int h,int icon); int gui_card(int w,int h); void gui_hide(void); int gui_size(int w,int h); int gui_wait(struct uev*e,int fd,int ms); void gui_damage(int x,int y,int w,int h); void gui_title(const char*); void gui_send(struct req*); void gui_frame(void); char*clip_get(int*n); int clip_set(const char*s,int n);   // clip_*: the clipboard (kernel/clip.c). NULL = nothing there
+
 int ui_button(struct uev*e,int x,int y,int w,int h,const char*label,int on);
 // Colors are always used by the name of their role. The values are only in the table (themes) in gui.c, and tests/theme.py checks that they are readable
 struct theme { u32 desk[5],            // Layers of the wallpaper (from the back)

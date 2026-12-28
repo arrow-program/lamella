@@ -7,20 +7,37 @@ int network(void);   // traffic.c
 // ---- term ----
 static u32 pal[16]={0,0x5b8fd6,0x5fb98a,0x5fc4c4,0xe07a78,0xb58ad6,0xd6a65c,0xcfdcd9,0x6b7f83,0x8ab8f4,0x86ddb0,0x8ae6e2,0xff9e9a,0xd3aef2,0xf2cc85,0xf4fbf9};
 static int back,oc=-1,oback; static u16*sh; static int shn;
+// Selecting with the mouse. a and b are cells counted from the oldest line that is remembered, b is where the mouse is. was: the text, to notice that the program wrote over it
+static int sa=-1,sb_,drag; static char*was;
+static int marked(int i){ return sa>=0&&i>=MIN(sa,sb_)&&i<=MAX(sa,sb_); }
+static int utf(char*o,int c){ static const u8 k[]={0xb3,0xc4,0xda,0xbf,0xc0,0xd9,0xc3,0xb4,0xc2,0xc1,0xc5,0xdb,0xdf,0xdc,0xdd,0xde,0xb0,0xb1,0xb2}; static const u16 u[]={0x2502,0x2500,0x250c,0x2510,0x2514,0x2518,0x251c,0x2524,0x252c,0x2534,0x253c,0x2588,0x2580,0x2584,0x258c,0x2590,0x2591,0x2592,0x2593};
+  if(c<128){ *o=c<32?' ':c; return 1; } for(int i=0;i<19;i++) if(k[i]==c){ o[0]=0xe0|u[i]>>12; o[1]=0x80|(u[i]>>6&63); o[2]=0x80|(u[i]&63); return 3; } o[0]=0xc2; o[1]=0xb7; return 2; }
+static char*picked(int*n){ int h=vt_history(),a=MAX(0,MIN(sa,sb_)),b=MIN(MAX(sa,sb_),(h+rows)*cols-1); u16*c=cells-(i64)h*cols; char*o=malloc((b-a+1)*3+(b-a)/cols+8); int k=0,end=0; for(int i=a;i<=b;i++){ k+=utf(o+k,c[i]&255); if((c[i]&255)!=' ') end=k; if(i%cols==cols-1){ if(c[i]>>15) end=k; else { k=end; if(i<b) o[k++]='\n'; end=k; } } } k=end; o[k]=0; *n=k; return o; }
+static void unmark(void){ sa=-1; free(was); was=NULL; }
+static int cell(struct uev*e){ int x=MAX(0,MIN(cols-1,(e->x-4)/8)),y=MAX(0,MIN(rows-1,(e->y-4)/16)); return (vt_history()-back+y)*cols+x; }
+static void word(int i){ u16*c=cells-(i64)vt_history()*cols; if((c[i]&255)==' ') return; sa=sb_=i; while(sa%cols&&(c[sa-1]&255)!=' ') sa--; while(sb_%cols<cols-1&&(c[sb_+1]&255)!=' ') sb_++; }
+static char*pq; static int pn,pk;   // What is being pasted and is not taken yet
+static void paste(void){ int n; char*s=clip_get(&n); if(!s) return; int k=0; for(int i=0;i<n;i++){ u8 c=s[i]; if(c=='\r'&&s[i+1]=='\n') continue; if(c=='\n') c='\r'; if((c<32&&c!='\r'&&c!='\t')||c==127) continue; s[k++]=c; } free(pq); pq=s; pn=k; pk=0; }   // Never lets through what would act as a control key
+static void feed(int pt){ while(pk<pn){ i64 r=write(pt,pq+pk,MIN(pn-pk,256)); if(r<=0) return; pk+=r; if(pk%4096<256) return; } free(pq); pq=NULL; pn=pk=0; }
 static void trender(void){ // Draw only cells that changed, and report only the rows that changed
   int y0=rows,y1=-1,x0=cols,x1=-1,cu=back?-1:cy*cols+MIN(cx,cols-1); u16*c=cells-back*cols; if(back!=oback) oback=back;
-  for(int y=0,i=0;y<rows;y++) for(int x=0;x<cols;x++,i++) if(c[i]!=sh[i]||(cu!=oc&&(i==cu||i==oc))){ sh[i]=c[i]; u32 f=pal[c[i]>>8&15],b=pal[c[i]>>12&7]; g_char(&G,x*8+4,y*16+4,c[i]&255,i==cu?b:f,i==cu?T.pri:b); y0=MIN(y0,y); y1=y; x0=MIN(x0,x); x1=MAX(x1,x); }
+  for(int y=0,i=0;y<rows;y++) for(int x=0;x<cols;x++,i++){ int m=marked((vt_history()-back)*cols+i); u16 z=(c[i]&0x7fff)|m<<15; if(z!=sh[i]||(cu!=oc&&(i==cu||i==oc))){ sh[i]=z; u32 f=m?T.on:pal[c[i]>>8&15],b=m?T.acc:pal[c[i]>>12&7]; g_char(&G,x*8+4,y*16+4,c[i]&255,i==cu?b:f,i==cu?T.pri:b); y0=MIN(y0,y); y1=y; x0=MIN(x0,x); x1=MAX(x1,x); } }
   oc=cu; if(y1>=0) gui_damage(x0*8+4,y0*16+4,(x1-x0+1)*8,(y1-y0+1)*16); }
-static void tlayout(int pt){ pal[0]=T.term; int c=MAX(8,(gw-8)/8),r=MAX(2,(gh-8)/16); if(!vt_prepare(c,r)) vt_commit(); back=0; oc=-1; shn=cols*rows; sh=realloc(sh,shn*2); memset(sh,0,shn*2); g_fill(&G,0,0,gw,gh,pal[0]); trender(); if(pt<0) return; struct req q={RQ_BUF}; q.w=gw; q.h=gh; gui_send(&q); u16 w[4]={rows,cols,0,0}; ioctl(pt,0x5414,w); }
+static void tlayout(int pt){ pal[0]=T.term; unmark(); drag=0; int c=MAX(8,(gw-8)/8),r=MAX(2,(gh-8)/16); if(!vt_prepare(c,r)) vt_commit(); back=0; oc=-1; shn=cols*rows; sh=realloc(sh,shn*2); memset(sh,0,shn*2); g_fill(&G,0,0,gw,gh,pal[0]); trender(); if(pt<0) return; struct req q={RQ_BUF}; q.w=gw; q.h=gh; gui_send(&q); u16 w[4]={rows,cols,0,0}; ioctl(pt,0x5414,w); }
 static int term(int c,char**v){
   if(gui_open(c>1?v[1]:"Terminal",80*8+8,24*16+8,I_TERM)) return 1; i64 pt=open("/dev/ptmx",O_RDWR|O_CLOEXEC|04000,0); int n; if(pt<0||ioctl(pt,0x80045430,&n)<0) return 1; char p[32]; snprintf(p,32,"/dev/pts/%d",n); tlayout(-1); gui_damage(0,0,gw,gh); { u16 w[4]={rows,cols,0,0}; ioctl(pt,0x5414,w); }
   i64 pid=fork(); if(!pid){ SC(112,0,0,0,0); i64 f=open(p,O_RDWR,0); if(f<0) exit_now(1); dup2(f,0); dup2(f,1); dup2(f,2); if(f>2) close(f); ioctl(0,0x540e,0); if(!getenv("HOME")) chdir("/home"); char*sh_[]={"-sh",NULL}; char**a=c>1?v+1:sh_; char e[256]; if(c<2) strcpy(e,"/bin/sh"); else if(strchr(v[1],'/')) snprintf(e,256,"%s",v[1]); else snprintf(e,256,"/bin/%s",v[1]); i64 r=execve(e,a,environ); eprintf("%s: %s\n",e,errstr(r)); exit_now(127); }
   struct uev e; int done=0;
   for(;;){
-    gui_wait(&e,done?-1:pt,-1);
-    if(e.type==EV_FD){ static u8 b[8192]; i64 r; int any=0; while(any<65536&&(r=read(pt,b,sizeof b))>0){ any+=r; for(int i=0;i<r;i++) vputc(b[i]); } if(r!=-11&&r<=0){ if(c<2) return 0; done=1; for(const char*s="\r\n[finished - press a key]";*s;s++) vputc(*s); } if(back) back=MIN(back,vt_history()); trender(); }
+    gui_wait(&e,done?-1:pt,pn?5:-1); if(pn&&!done) feed(pt);
+    if(e.type==EV_FD){ static u8 b[8192]; i64 r; int any=0; while(any<65536&&(r=read(pt,b,sizeof b))>0){ any+=r; for(int i=0;i<r;i++) vputc(b[i]); } if(r!=-11&&r<=0){ if(c<2) return 0; done=1; for(const char*s="\r\n[finished - press a key]";*s;s++) vputc(*s); } if(back) back=MIN(back,vt_history()); if(was){ int k; char*t=picked(&k); if(strcmp(t,was)) unmark(); free(t); } else if(!drag) sa=-1; trender(); }
     if(e.type==EV_SIZE) tlayout(pt); if(e.type==EV_THEME){ pal[0]=T.term; g_fill(&G,0,0,gw,gh,pal[0]); memset(sh,0,shn*2); trender(); gui_damage(0,0,gw,gh); } if(e.type==EV_CLOSE) return 0;
     if(e.type==EV_WHEEL){ int o=back; back=MAX(0,MIN(vt_history(),back-(int)e.code)); if(o!=back) trender(); }
+    if(e.type==EV_DOWN&&e.code==1){ static u64 lt; static int lc; u64 t=now_ms(); int c=cell(&e),two=t-lt<450&&lc==c; unmark(); drag=1; lt=two?0:t; lc=c; if(two){ word(c); drag=2; } trender(); if(!two) sa=-2-c; }
+    if(e.type==EV_MOVE&&drag==1){ int c=cell(&e); if(sa<-1&&c!=-2-sa) sa=-2-sa; if(sa>=0){ sb_=c; trender(); } }
+    if(e.type==EV_UP&&e.code==1&&drag){ drag=0; if(sa<0) sa=-1; else { int k; free(was); was=picked(&k); } }
+    if(e.type==EV_DOWN&&e.code==2){ if(was){ clip_set(was,strlen(was)); unmark(); trender(); } else if(!done) paste(),feed(pt); }   // The right button copies what is selected, or pastes
+    if(e.type==EV_KEY&&(e.mods&M_CTRL)&&(e.mods&M_SHIFT)&&(e.code==3||e.code==22)){ if(e.code==22){ if(!done) paste(),feed(pt); } else if(was) clip_set(was,strlen(was)),unmark(),trender(); continue; } if(e.type==EV_KEY&&e.code==K_INS&&(e.mods&(M_SHIFT|M_CTRL))){ if(e.mods&M_SHIFT){ if(!done) paste(),feed(pt); } else if(was) clip_set(was,strlen(was)),unmark(),trender(); continue; }
     if(e.type==EV_KEY){ if(done) return 0; int k=e.code; if((e.mods&M_SHIFT)&&(k==K_PGUP||k==K_PGDN)){ back=MAX(0,MIN(vt_history(),back+(k==K_PGUP?rows-1:1-rows))); trender(); continue; } if(back){ back=0; trender(); }
       const char*s=NULL; switch(k){ case K_UP: s="\033[A"; break; case K_DOWN: s="\033[B"; break; case K_RIGHT: s="\033[C"; break; case K_LEFT: s="\033[D"; break; case K_HOME: s="\033[H"; break; case K_END: s="\033[F"; break; case K_PGUP: s="\033[5~"; break; case K_PGDN: s="\033[6~"; break; case K_DEL: s="\033[3~"; break; case K_INS: s="\033[2~"; break; }
       if(s) write(pt,s,strlen(s)); else if(k<256){ char b[2]={27,k}; if(e.mods&M_ALT) write(pt,b,2); else write(pt,b+1,1); } } } }

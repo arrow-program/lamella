@@ -195,8 +195,24 @@ def x11():
     except Exception as e: d.o.append(d.why(e))
     finally: v.close()
     return "== X11 programs\n" + "\n".join(d.o)
+def clip():
+    """The clipboard in the terminal: select with the mouse, copy and paste with the right button and the keys, and nothing gets in that would act as a control key"""
+    d = Desk(); c = d.c; v = d.v; put = lambda t: v.run(f"clip '{t}'"); got = lambda: v.run("clip -o; echo")
+    try:
+        d.start(); X, Y = win(d.shot("clip0")); at = lambda col, row: (X + 4 + col * 8 + 4, Y + 4 + row * 16 + 8); d.keys("c l e a r ret"); time.sleep(.4); d.keys("e c h o spc o n e spc t w o ret"); time.sleep(.4)
+        a, b = at(4, 1), at(6, 1); c.drag(*at(0, 1), *b, 4); im = d.shot("clip1"); d.ok("the selection is visible", ImageChops.difference(im, d.shot("a")).getbbox() is None and im.getpixel((at(0, 1)[0] - 4, at(0, 1)[1] - 7)) != im.getpixel((at(20, 1)[0], at(20, 1)[1])))
+        c.ptr(*b, 4); c.ptr(*b); d.ok("the right button copies", d.wait(lambda: got() == "one two"), got()); time.sleep(.2)
+        put("echo right > /tmp/r"); c.ptr(*b, 4); c.ptr(*b); time.sleep(.3); d.keys("ret"); d.ok("and pastes when nothing is selected", d.wait(lambda: v.run("cat /tmp/r 2>/dev/null") == "right"))
+        put("echo keys > /tmp/k"); d.keys("ctrl-shift-v ret"); d.ok("Ctrl+Shift+V", d.wait(lambda: v.run("cat /tmp/k 2>/dev/null") == "keys")); put("echo ins > /tmp/i"); d.keys("shift-insert ret"); d.ok("Shift+Insert", d.wait(lambda: v.run("cat /tmp/i 2>/dev/null") == "ins"))
+        c.click(*at(1, 1), 2); d.keys("ctrl-shift-c"); d.ok("double-click selects a word", d.wait(lambda: got() == "one"), got())
+        v.run("printf 'echo sa\\003\\033fe > /tmp/c' | clip"); d.keys("ctrl-shift-v ret"); d.ok("no control keys get in", d.wait(lambda: v.run("cat /tmp/c 2>/dev/null").startswith("sa")), v.run("cat /tmp/c"))
+        v.run("seq 1 5000 | clip"); d.keys("c a t spc shift-dot slash t m p slash l ret"); time.sleep(.3); d.keys("ctrl-shift-v"); d.wait(lambda: v.run("wc -l < /tmp/l").strip() == "5000", 15); d.keys("ctrl-d"); d.ok("a long text arrives whole", v.run("seq 1 5000 > /tmp/w; cmp /tmp/l /tmp/w && echo same") == "same", v.run("wc /tmp/l"))
+        d.keys("e c h o spc z ret"); time.sleep(.3); d.same("the screen"); d.ok("no errors", v.run("cat /tmp/desk.log") == "")
+    except Exception as e: d.o.append(d.why(e))
+    finally: v.close()
+    return "== Clipboard\n   " + "\n   ".join(d.o)
 if __name__ == "__main__":
     n = next((int(a[7:]) for a in sys.argv if a.startswith("--fuzz=")), 15); pick = [a for a in sys.argv[1:] if a[0] != "-"]
-    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "select": (select,), "motion": (motion,), "x11": (x11,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
+    T = {"basic": (basic,), "robust": (robust,), "text": (text,), "settings": (settings,), "select": (select,), "motion": (motion,), "x11": (x11,), "clip": (clip,), "vga": (card, "VGA", (), "vga"), "ps2": (card, "bochs-display", ("-machine", "pc,vmport=off"), "ps2"), "fuzz1": (fuzz, 1, n), "fuzz2": (fuzz, 2, n)}
     with cf.ThreadPoolExecutor(2) as ex:
         for f in [ex.submit(*T[k]) for k in (pick or T)]: print(f.result(), flush=True)

@@ -1,1 +1,1 @@
-Programs keep running when memory runs short: unused memory is pressed together or moved to the disk. Starting takes under a second in VirtualBox, and Settings shows where the time went.
+Copy and paste between the terminal, Chromium, the shell and the host (VirtualBox). Chromium no longer believes that it is offline, so pages that wait for the network go on loading.

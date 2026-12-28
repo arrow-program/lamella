@@ -175,7 +175,7 @@ i64 sys_open(struct inode*base,const char*path,int fl,u32 mode){
   struct file*f=file_new(); if(!f){ iput(i); return -ENOMEM; } f->ino=i; f->flags=fl&~(O_CREAT|O_EXCL|O_TRUNC|O_CLOEXEC);
   if(i->proc>=10){ int z=i->proc==14?65536:16384; f->text=kmalloc(z); int n=f->text?proc_text(i,f->text,z):-ENOMEM; if(n<0){ file_put(f); return n; }  f->textlen=n; }
   if(i->dev==DEV_DISK||i->dev==DEV_CHANGES||i->dev==DEV_BOOTLOG){ f->text=kbig(16384); if(!f->text){ file_put(f); return -ENOMEM; } f->textlen=i->dev==DEV_BOOTLOG?boot_log(f->text,16384):i->dev==DEV_DISK?fs_info(f->text,16384):fs_changes(f->text,16384); }
-  int e=0; if(i->type==T_FIFO) e=fifo_open(f); else if(i->dev==DEV_PTMX) e=ptmx_open(f); else if(i->dev==DEV_PTS) e=pts_open(f,fl&0400); else if(i->dev==DEV_INPUT){ e=in_start(); f->wr=!e; } else if(i->dev==DEV_TTY&&!tty_of(f)) e=-ENXIO; else if(i->dev==DEV_USB) e=usb_init(); else if(i->dev==DEV_USB0) e=usb_open(); else if(i->dev==DEV_HDB) e=hdb_find(); else if(i->dev==DEV_HDA) e=hda_find(); else if(i->dev==DEV_LIVE&&!(BOOT->flags&BF_LIVE)) e=-ENXIO;
+  int e=0; if(i->type==T_FIFO) e=fifo_open(f); else if(i->dev==DEV_PTMX) e=ptmx_open(f); else if(i->dev==DEV_PTS) e=pts_open(f,fl&0400); else if(i->dev==DEV_INPUT){ e=in_start(); f->wr=!e; } else if(i->dev==DEV_TTY&&!tty_of(f)) e=-ENXIO; else if(i->dev==DEV_CLIP) clip_open(f); else if(i->dev==DEV_USB) e=usb_init(); else if(i->dev==DEV_USB0) e=usb_open(); else if(i->dev==DEV_HDB) e=hdb_find(); else if(i->dev==DEV_HDA) e=hda_find(); else if(i->dev==DEV_LIVE&&!(BOOT->flags&BF_LIVE)) e=-ENXIO;
   if(e){ file_put(f); return e; }
   int fd=fd_alloc(f,!!(fl&O_CLOEXEC)); if(fd<0) file_put(f); return fd;
 }
@@ -216,7 +216,7 @@ i64 file_read(struct file*f,u64 u,u64 n,i64 off){
   if((f->flags&3)==1) return -EBADF; if(f->pipe) return off>=0?-ESPIPE:pipe_read(f,u,n);
   struct inode*i=f->ino; if(i->type==T_DIR) return -EISDIR; if(n>0x7ffff000) n=0x7ffff000;
   switch(i->dev){
-  case DEV_NULL: return 0; case DEV_FULL: case DEV_ZERO: return zero_user(u,n)?-EFAULT:(i64)n; case DEV_PTMX: return ptmx_read(f->tty,u,n,f->flags&O_NONBLOCK); case DEV_INPUT: return in_read(u,n,f->flags&O_NONBLOCK);
+  case DEV_NULL: return 0; case DEV_FULL: case DEV_ZERO: return zero_user(u,n)?-EFAULT:(i64)n; case DEV_PTMX: return ptmx_read(f->tty,u,n,f->flags&O_NONBLOCK); case DEV_INPUT: return in_read(u,n,f->flags&O_NONBLOCK); case DEV_CLIP: return clip_read(f,u,n);
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_read(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
   case DEV_DISPLAY: { char b[80]; u64 l=gfx_info(b,80); if(f->pos>=l) return 0; n=MIN(n,l-f->pos); if(copy_to_user(u,b+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
   case DEV_BOOT: { char b[160]; u64 l=boot_info(b,160); if(f->pos>=l) return 0; n=MIN(n,l-f->pos); if(copy_to_user(u,b+f->pos,n)) return -EFAULT; f->pos+=n; return n; }
@@ -238,7 +238,7 @@ i64 file_read(struct file*f,u64 u,u64 n,i64 off){
 i64 file_write(struct file*f,u64 u,u64 n,i64 off){
   if(!(f->flags&3)) return -EBADF; if(f->pipe) return off>=0?-ESPIPE:pipe_write(f,u,n);
   struct inode*i=f->ino; if(n>0x7ffff000) n=0x7ffff000;
-  switch(i->dev){ case DEV_NULL: case DEV_ZERO: case DEV_RANDOM: return n; case DEV_FULL: return -ENOSPC; case DEV_PTMX: return ptmx_write(f->tty,u,n);
+  switch(i->dev){ case DEV_NULL: case DEV_ZERO: case DEV_RANDOM: return n; case DEV_FULL: return -ENOSPC; case DEV_PTMX: return ptmx_write(f->tty,u,n,f->flags&O_NONBLOCK); case DEV_CLIP: return clip_write(f,u,n);
   case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); if(!t) return -EIO; t->refs++; i64 r=tty_write(t,u,n,f->flags&O_NONBLOCK); tty_put(t); return r; }
   case DEV_DISPLAY: { char b[16]={0}; int v[2]={0},k=0; if(copy_from_user(b,u,MIN(n,15))) return -EFAULT; for(char*p=b;*p;p++) if(*p>='0'&&*p<='9') v[k]=v[k]*10+*p-'0'; else if(*p=='x'&&!k) k=1; int e=strncmp(b,"auto",4)?0:gfx_hint(v,v+1); if(!e) e=con_mode(v[0],v[1]); return e?e:(i64)n; }   // auto: fit the size of the window
   case DEV_BOOTLOG: { char b[64]={0}; if(copy_from_user(b,u,MIN(n,63))) return -EFAULT; int e=boot_say(b); return e?e:(i64)n; }
@@ -255,7 +255,7 @@ i64 file_write(struct file*f,u64 u,u64 n,i64 off){
 }
 int file_poll(struct file*f){
   if(f->pipe){ struct pipe*p=f->pipe; poll_keys|=poll_key(p); if(f->wr==2) return 4|(p->r!=p->w?1:0); if(f->wr) return !p->readers?8:(PIPESZ-(p->w-p->r)>=4096?4:0); return (p->r!=p->w?1:0)|(!p->writers?16:0); }
-  switch(f->ino->dev){ case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); return t?tty_poll(t):16; } case DEV_PTMX: return ptmx_poll(f->tty); case DEV_INPUT: return in_ready(); case DEV_EVENT: return ev_poll(f->ev); case DEV_SOCK: return f->ux?ux_poll(f->ux):sock_poll(f->sk); } return 5;
+  switch(f->ino->dev){ case DEV_TTY: case DEV_CONS: case DEV_PTS: { struct tty*t=tty_of(f); return t?tty_poll(t):16; } case DEV_PTMX: return ptmx_poll(f->tty); case DEV_INPUT: return in_ready(); case DEV_CLIP: return clip_poll(f); case DEV_EVENT: return ev_poll(f->ev); case DEV_SOCK: return f->ux?ux_poll(f->ux):sock_poll(f->sk); } return 5;
 }
 struct dent { u64 ino; i64 off; u16 len; u8 type; char name[]; } __attribute__((packed));
 static int emit(u64 u,u64 n,u64*k,u64 ino,u64 off,int type,const char*name){
@@ -303,7 +303,7 @@ static void dev(const char*n,int k){ static const char pub[]=" null zero full ra
 void pts_node(int n,int add){ char b[8]; ksnprintf(b,8,"%d",n); struct inode*d=mkdirs("dev/pts"); if(!add){ dir_del(d,b); return; } struct inode*i=inode_new(T_CHR,0620); i->dev=DEV_PTS; i->pid=n; dir_add(d,b,i); iput(i); }
 void fs_init(void){
   root=inode_new(T_DIR,0755); root->parent=root; root->nlink=1; mkdirs("tmp"); mkdirs("home"); mkdirs("etc"); mkdirs("bin");
-  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("bootlog",DEV_BOOTLOG); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON); dev("disk",DEV_DISK); dev("changes",DEV_CHANGES);
+  dev("null",DEV_NULL); dev("zero",DEV_ZERO); dev("full",DEV_FULL); dev("random",DEV_RANDOM); dev("urandom",DEV_RANDOM); dev("tty",DEV_TTY); dev("console",DEV_CONS); dev("ptmx",DEV_PTMX); dev("input",DEV_INPUT); dev("clip",DEV_CLIP); mkdirs("dev/pts"); dev("keymap",DEV_KEYMAP); dev("display",DEV_DISPLAY); dev("boot",DEV_BOOT); dev("bootlog",DEV_BOOTLOG); dev("slot",DEV_SLOT); dev("usb",DEV_USB); dev("usb0",DEV_USB0); dev("hdb",DEV_HDB); dev("hda",DEV_HDA); dev("live",DEV_LIVE); dev("net",DEV_NET); dev("resolv",DEV_RESOLV); dev("netmon",DEV_NETMON); dev("netcon",DEV_NETCON); dev("disk",DEV_DISK); dev("changes",DEV_CHANGES);
   struct inode*p=mkdirs("proc"); p->proc=1; p->vol=1; mkdirs("dev")->vol=1; mkdirs("dev/pts")->vol=1; mkdirs("dev/shm")->vol=1; mkdirs("tmp")->vol=1; mkdirs("dev/.sys")->vol=1; mkdirs("dev/.sys")->mode=0700|T_DIR<<12; /* temporary files of root */ mkdirs("tmp")->mode=mkdirs("dev/shm")->mode=01777|T_DIR<<12;
 }
 void fs_built(void){ building=0; }

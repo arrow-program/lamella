@@ -82,7 +82,7 @@ int zero_user(u64, u64);
 
 // ---- fs.c ----
 enum { T_REG=8, T_DIR=4, T_LNK=10, T_CHR=2, T_FIFO=1, T_SOCK=12 };
-enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG, DEV_EVENT };
+enum { DEV_NULL=1, DEV_ZERO, DEV_RANDOM, DEV_TTY, DEV_KEYMAP, DEV_FULL, DEV_DISPLAY, DEV_CONS, DEV_PTMX, DEV_PTS, DEV_INPUT, DEV_BOOT, DEV_SLOT, DEV_USB, DEV_USB0, DEV_HDB, DEV_HDA, DEV_LIVE, DEV_NET, DEV_RESOLV, DEV_SOCK, DEV_NETMON, DEV_NETCON, DEV_DISK, DEV_CHANGES, DEV_BOOTLOG, DEV_EVENT, DEV_CLIP };
 struct dentry { struct dentry *next; struct inode *ino; u64 seq; u8 sys; char name[]; };   // sys: a name that came with the system
 struct ext { u32 at, blk, n; }; struct gone { struct gone *next; char name[]; };   // n pages of a file from page at are in blocks from blk / name of a deleted system file
 struct inode { int type; u32 mode, uid, gid, refs, nlink; u64 num, size, mtime; struct inode *parent; struct dentry *kids; u64 seq;
@@ -148,7 +148,7 @@ extern int splash_on; void splash_start(u64 mem); void splash_redraw(void); void
 void step(int depth, const char *name); void step_note(const char*, ...); void step_bg(const char *name); void step_done(const char *name, const char *info); u64 tsc_khz(void); u64 tsc_us(u64 d); int tsc_ok(void);   // Steps of the start
 void gfx_init(void); void con_flush(int cur, int force); int con_pending(void);
 int gfx_mode(int w, int h); int gfx_want(int *w, int *h); int gfx_hint(int *w, int *h); int gfx_info(char*, int);
-void gfx_size(int *w, int *h); i64 gfx_ioctl(u64, u64); void gfx_redraw(void); int vbox_mouse_on(int on); int vbox_mouse(u32 *x, u32 *y, int force);
+void gfx_size(int *w, int *h); i64 gfx_ioctl(u64, u64); void gfx_redraw(void); int vbox_port(void); int vbox_mouse_on(int on); int vbox_mouse(u32 *x, u32 *y, int force);
 
 // ---- dev.c ----
 void con_tick(void); const char *disk_kind(void); extern int disk_busy; int ser_key(void); void ser_puts(const char*); void fs_req_safe(void); int con_mode(int, int); void con_redraw(void);
@@ -157,7 +157,7 @@ struct termios { u32 i,o,c,l; u8 line,cc[19]; };
 struct tty { int id, refs, slaves, opened, dead, fgpg; u16 winr, winc; struct termios tio; u16 rb[4096]; u32 rr, rw; int lines, ln; u8 lb[1024]; u8 *out; u32 or, ow; };
 #define OUTSZ 16384
 struct tty *tty_of(struct file*); void tty_put(struct tty*); int ptmx_open(struct file*); int pts_open(struct file*, int noctty); void pts_close(struct tty*); void ptmx_close(struct tty*);
-i64 ptmx_read(struct tty*, u64, u64, int); i64 ptmx_write(struct tty*, u64, u64); int ptmx_poll(struct tty*);
+i64 ptmx_read(struct tty*, u64, u64, int); i64 ptmx_write(struct tty*, u64, u64, int nb); int ptmx_poll(struct tty*);
 
 // ---- input.c ----
 enum { IE_KEY=1, IE_MOVE, IE_BTN, IE_WHEEL, IE_SIZE, IE_UP };
@@ -185,7 +185,7 @@ extern u8 sys_missing[64];
 extern u32 poll_gen; extern u64 poll_next; struct ev; void ev_close(struct ev*); void ev_forget(struct file*); i64 ev_fd(u32, int); i64 ev_mem(int); int ev_poll(struct ev*); i64 ev_read(struct ev*, u64, u64, int nb); i64 ev_write(struct ev*, u64, u64, int nb);
 i64 tm_new(int clk, int fl); i64 tm_set(struct ev*, int fl, u64, u64 old); i64 tm_get(struct ev*, u64); i64 ep_new(int fl); i64 ep_ctl(struct ev*, int op, int fd, u64); i64 ep_wait(struct ev*, u64, int max, i64 ns);
 // ---- unix.c ----
-int net_addr(u32*a,u8*mac); int ev_netlink(struct ev*); void nl_tick(void); i64 nl_new(int type,int proto); i64 nl_call(struct ev*,int nr,u64,u64,u64,u64,u64,int nb); i64 in_new(int fl); i64 in_add(struct ev*);
+int net_addr(u32*a,u8*mac); int ev_netlink(struct ev*); void nl_tick(void); i64 nl_new(int type,int proto); i64 nl_call(struct ev*,int nr,u64,u64,u64,u64,u64,int nb); i64 if_ioctl(u64 c,u64 u); i64 in_new(int fl); i64 in_add(struct ev*);
 struct ux; i64 ux_socket(int type, u64 pair); void ux_close(struct ux*); i64 ux_send(struct ux*, u64 um, struct msg*, int fl, int nb); i64 ux_recv(struct ux*, u64 um, struct msg*, u64 nl, int fl, int nb); i64 ux_rw(struct ux*, u64, u64, int nb, int w); int ux_poll(struct ux*); int ux_ready(struct ux*); i64 ux_ctl(struct ux*, int nr, u64, u64, u64, u64, int nb);
 int fd_alloc(struct file*, int cloexec); int fd_link(const char *path, char*, int max);
 void krand(void*, u64); void rand_mix(u64);
@@ -207,6 +207,7 @@ void acpi_init(void); int acpi_us(u32 us, u64 *tsc); void acpi_off(void); extern
 // ---- update.c / usb.c ----
 int boot_info(char*, int); int boot_cmd(const char*); int slot_rw(u32 lba, void*, u32 n, int write);
 void kbd_scan(u8 c); void in_mouse(int abs, int b, int x, int y, int z); i64 in_speed(u64 percent);
+void clip_tick(void); void clip_open(struct file*); i64 clip_read(struct file*, u64, u64); i64 clip_write(struct file*, u64, u64); i64 clip_ioctl(struct file*, u64, u64); int clip_poll(struct file*);   // clip.c
 extern u32 usb_pcis[4], usb_seq, usb_secs; extern int usb_npci; int usb_start(char*,int); void usb_poll(void);
 enum { USB_STICK=1, HID_KBD, HID_MOUSE, HID_TABLET, USB_HUB }; struct usbif { int kind,ifn,in,out,min,mout,iv; }; int usb_parse(const u8*, int n, struct usbif*); void hid_report(int kind, u8 *last, const u8*, int n); void hid_gone(int kind, u8 *last); void hid_tick(void); int hid_tablet_ok(const u8*);
 extern u32 usb2_pcis[16]; extern int usb2_n; struct udev2; int usb2_init(void); int usb2_scan(void); int usb2_poll(void); int usb2_kinds(void); struct udev2 *usb2_stick(void); int usb2_bulk(struct udev2*, int in, u64 p, u32 n);   // USB 1.1 and 2.0 (kernel/usb2.c)

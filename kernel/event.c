@@ -55,6 +55,21 @@ i64 nl_call(struct ev*e,int nr,u64 a1,u64 a2,u64 a3,u64 a4,u64 a5,int nb){
     if(nr==47){ if(m.name) copy_to_user(m.name,at,12); m.nlen=12; m.cl=0; m.fl=k<n?0x20:0; copy_to_user(a1+8,&m.nlen,4); copy_to_user(a1+40,&m.cl,8); copy_to_user(a1+48,&m.fl,4); } else if(a4){ copy_to_user(a4,at,12); copy_to_user(a5,&l,4); } return fl&0x20?n:k; }
   if(nr==49){ if(a2<12||copy_from_user(at,a1,12)) return -EINVAL; e->sem=at[2]!=0; return 0; } if(nr==54&&a1==270&&a2==1){ e->sem=1; return 0; }   // Listens to changes (sem)
   if(nr==51) return copy_to_user(a1,at,12)||copy_to_user(a2,&l,4)?-EFAULT:0; return nr==54||nr==42?0:-EOPNOTSUPP; }
+// The older way to ask the same, with ioctl on any socket. Chromium needs the name of a card (0x8910), or it takes the card for absent and itself for offline
+i64 if_ioctl(u64 c,u64 u){
+  static const char*nm[]={"","lo","eth0"}; u8 r[40],mac[6]; u32 a[2]; int up=net_addr(a,mac),n=mac[0]|mac[1]|mac[2]|mac[3]|mac[4]|mac[5]?2:1,i=0;
+  if(c==0x8912){ struct { int len,pad; u64 b; } l; if(copy_from_user(&l,u,16)) return -EFAULT; int k=0,m=up?2:1; if(l.b) for(i=1;i<=m&&k+40<=l.len;i++,k+=40){ memset(r,0,40); strcpy((char*)r,nm[i]); r[16]=2; *(u32*)(r+20)=i==1?0x0100007f:a[0]; if(copy_to_user(l.b+k,r,40)) return -EFAULT; } l.len=l.b?k:m*40; return copy_to_user(u,&l,4)?-EFAULT:0; }   // All that have an address
+  if(copy_from_user(r,u,40)) return -EFAULT; r[15]=0; if(c==0x8910){ i=*(int*)(r+16); if(i<1||i>n) return -ENODEV; memset(r,0,16); strcpy((char*)r,nm[i]); return copy_to_user(u,r,16)?-EFAULT:0; }
+  for(int k=1;k<=n;k++) if(!strcmp((char*)r,nm[k])) i=k; if(!i) return -ENODEV; u64 data=*(u64*)(r+16); u32 ip=i==1?0x0100007f:a[0],mask=i==1?255:a[1]?__builtin_bswap32(~0u<<(32-a[1])):0; memset(r+16,0,24);
+  switch(c){
+    case 0x8913: *(u16*)(r+16)=i==1?0x49:up?0x1043:0x1003; break;                             // Flags
+    case 0x8915: case 0x8919: case 0x891b: if(i==2&&!up) return -EADDRNOTAVAIL; r[16]=2; *(u32*)(r+20)=c==0x891b?mask:c==0x8919?(i==1?0:ip|~mask):ip; break;   // Address, broadcast, mask
+    case 0x8921: *(int*)(r+16)=i==1?65536:1500; break;
+    case 0x8927: *(u16*)(r+16)=i==1?772:1; if(i==2) memcpy(r+18,mac,6); break;
+    case 0x8933: *(int*)(r+16)=i; break;
+    case 0x8946: { u32 q; u8 e[44]={0}; if(copy_from_user(&q,data,4)) return -EFAULT; if(q!=1||i==1) return -EOPNOTSUPP; *(u32*)e=1; *(u16*)(e+12)=1000; e[14]=1; e[18]=1; return copy_to_user(data,e,44)?-EFAULT:0; }   // ethtool: a cable, both ways at once
+    default: return -ENOTTY; }
+  return copy_to_user(u,r,40)?-EFAULT:0; }
 // inotify: accepted, but changes to files are not reported yet
 i64 in_new(int fl){ struct ev*e; return mk(IN,fl,&e); }
 i64 in_add(struct ev*e){ return !e||e->kind!=IN?-EINVAL:(i64)++e->n; }

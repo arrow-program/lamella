@@ -89,7 +89,7 @@ static int timer(struct regs*r){
   if(!full){ if(in_poll&&n>=in_poll) in_tick(0); if(net_next&&n>=net_next) net_poll(); timer_arm(); return 0; }
   // A busy PC does not give a virtual machine all of its interrupts. What the clock of the CPU says was missed is added here, or everything that counts ticks (saving, repeating keys) would be late
   static u64 last,part; ticks_was=ticks; ticks++; if(cal&&last&&n>last){ part+=n-last; u64 k=part/(1000000000/HZ); part%=1000000000/HZ; owed+=(i64)k-1; if(owed>100) owed=100; if(owed<-2) owed=-2; if(owed>0) ticks+=owed,owed=0; } last=n;
-  rand_mix(ticks); clock_check(); con_tick(); if(EVERY(50)) usb_tick(); usb_poll(); if(!current) return 1; net_tick(); nl_tick(); if(r->cs&3) current->utime++,cpus[0].ut++;
+  rand_mix(ticks); clock_check(); con_tick(); clip_tick(); if(EVERY(50)) usb_tick(); usb_poll(); if(!current) return 1; net_tick(); nl_tick(); if(r->cs&3) current->utime++,cpus[0].ut++;
   for(struct task*t=tasks;t;t=t->next){
     if(t->alarm&&ticks>=t->alarm){ t->alarm=0; send_sig(t,SIGALRM); }
     if(t->state==SLEEP&&t->wake&&ticks>=t->wake){ t->timedout=1; set_run(t); t->hot=1; smp_kick(t); }

@@ -75,6 +75,8 @@ int gui_wait(struct uev*e,int fd,int ms){
     if(e->type==EV_THEME) g_init();
     if(e->type==EV_SIZE){ if(e->w==gw&&e->h==gh) continue; if(newbuf(e->w,e->h)) continue; }
     return 1; } }
+char*clip_get(int*n){ i64 f=open("/dev/clip",O_CLOEXEC,0),r; int cap=65536; char*b=malloc(cap); *n=0; if(f>=0){ while((r=read(f,b+*n,cap-*n-1))>0){ *n+=r; if(cap-*n<4096) b=realloc(b,cap*=2); } close(f); } b[*n]=0; if(!*n){ free(b); return NULL; } return b; }
+int clip_set(const char*s,int n){ i64 f=open("/dev/clip",O_WR|O_CLOEXEC,0); if(f<0) return -1; i64 r=write(f,s,n); close(f); return r==n?0:-1; }
 int ui_button(struct uev*e,int x,int y,int w,int h,const char*l,int on){
   static int px=-1,py; int in=e->x>=x&&e->x<x+w&&e->y>=y&&e->y<y+h; if(e->type==EV_DOWN&&e->code==1&&in) px=x,py=y; int held=px==x&&py==y,hit=0; if(e->type==EV_UP&&held){ hit=in; px=-1; held=0; }
   held=held&&in; u32 c=held?T.acc:on?T.pri:T.btn; g_round(&G,x,y,w,h,R_BTN,on||held?c:T.btn_line); if(!on&&!held) g_round(&G,x+1,y+1,w-2,h-2,R_BTN-1,c); g_text(&G,x+(w-g_textw(l,-1))/2,y+(h-16)/2-1,l,-1,on||held?T.on:T.text); return hit; }

@@ -134,7 +134,7 @@ Then choose Chromium Web Browser from the menu at the bottom left, or type `chro
 
 - You need: a disk of 4 GB or more (Chromium and what it needs take about 1 GB) and 2 GB of memory, better 3 GB or more. (One page of Wikipedia was also shown with 256 MB, but that leaves no room for more.) In VirtualBox the window opens in about 2 seconds and a page of Wikipedia is there after about 6.
 - **The sandbox of Chromium is off** (`--no-sandbox`), because Lamella does not have namespaces yet. If a page attacks a hole in the browser, nothing stops it from reaching your files. Open only sites that you trust, and do not use it for banking.
-- There is no sound yet, the pointer is always an arrow, Japanese cannot be typed (but it is shown: a Japanese font is installed together with the browser), and the clipboard is not shared with Lamella's own apps.
+- There is no sound yet, the pointer is always an arrow, Japanese cannot be typed (but it is shown: a Japanese font is installed together with the browser), and only text can be copied between Chromium and the other apps, no pictures.
 - Google Chrome from its .deb should start in the same way (`google-chrome-stable`), but this has not been tested.
 - It is too heavy for the iPhone (UTM SE).
 - How it works: `x11` ([user/x11.c](user/x11.c)) is a small X11 server written from scratch. It gives every window of such a program a window of Lamella's desktop. Pictures come through shared memory (MIT-SHM), not through the connection. The desktop and its own apps do not use it.
@@ -151,6 +151,9 @@ Lamella's own desktop, without X11 or Wayland. Everything from the display serve
 | Maximize, or fill the left or right half | Double-click the title bar, or drag it to the top, left or right edge of the screen. Win + ↑ ← →, and Win + ↓ to restore |
 | Switch / close | Alt + Tab / Alt + F4 |
 | Menu | The logo at the bottom left, or the Win key. A right click on an empty place works too |
+| Copy and paste in the terminal | Select with the mouse (a double-click takes a word), then the right button copies. With nothing selected it pastes. Or Ctrl + Shift + C and Ctrl + Shift + V |
+| Copy and paste with the host (VirtualBox) | In the menu of the window: Devices → Shared Clipboard → Bidirectional. Text only. What you copy on the host comes in only when you paste it |
+| Clipboard in the shell | `clip WORDS` or `... \| clip` copies, `clip -o` prints |
 | Open quickly | Win + E (Files), Win + R (Terminal), Win + I (Settings), Win + D (hide everything) |
 | Scroll back in the terminal | Mouse wheel or Shift + PageUp |
 | See what is running, end a program | Task Manager in the menu, or Ctrl + Shift + Esc |
@@ -235,6 +238,7 @@ winrun (translates Win32)       |                    |
 | `kernel/fs.c` | File tree in memory, `/proc`, pipes |
 | `kernel/disk.c` | Saving to the disk, and reading only what is used |
 | `kernel/unix.c` `kernel/event.c` | Connections inside the machine (AF_UNIX), and epoll, eventfd, timerfd |
+| `kernel/clip.c` | The clipboard (`/dev/clip`), shared with the host in VirtualBox |
 | `kernel/gfx.c` | Graphics cards (VGA text, bochs-display, virtio-gpu) and drawing only what changed |
 | `kernel/vt.c` | Contents of the text screen (the desktop terminal uses the same code) |
 | `kernel/input.c` | `/dev/input` (keyboard and mouse) |
@@ -275,6 +279,7 @@ python tests/usb.py                               # USB keyboards, mice and tabl
 python tests/cards.py                             # the same picture on every graphics card
 python tests/ide.py                               # disks and CDs in every place
 python tests/smp.py                               # several processor cores, AVX, shared memory (needs --test)
+python tests/online.py                            # do programs hear that the network is there (needs --test)
 python tests/swap.py                              # more memory in use than there is, full disk, power loss meanwhile (needs --test. Add tcg on a PC without WHPX)
 python tests/uefi.py                              # UEFI, SATA, NVMe, more than one disk, PCs without the old timer (needs the ISO)
 python tests/utm.py                               # every graphics card
@@ -296,6 +301,7 @@ python tests/vttest.py                            # terminal commands against a 
 python tests/traffic.py                           # the app that shows your traffic
 python tests/fps.py                               # smoothness: exact short waits, pictures per second, no drawing while quiet
 python tests/theme.py                             # color rules (contrast, no colors written in the code)
+python tests/clip.py --use-my-clipboard           # clipboard shared with VirtualBox, both ways. Uses the real clipboard of this PC for about a minute
 python tests/vboxdesk.py                          # desktop and mouse in VirtualBox
 ```
 
